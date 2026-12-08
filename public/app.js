@@ -41,6 +41,10 @@ let adminMap;
 let roundImages;
 let mapExpanded = false;
 let lastSecond;
+let serverOffset = 0;
+const serverTime = () => Date.now() + serverOffset;
+const livePhase = phase => ['preparing', 'countdown', 'playing'].includes(phase);
+const roundIsOpen = () => Boolean(room.startsAt && serverTime() >= room.startsAt && serverTime() < room.deadline);
 const soundButton = document.querySelector('#sound-toggle');
 function updateSoundButton() {
   soundButton.innerHTML = svg(soundEnabled() ? 'sound' : 'mute');
@@ -55,11 +59,13 @@ try { stored = JSON.parse(sessionStorage.getItem('astroRoom')); } catch {}
 const locationPath = window.location.pathname;
 
 async function api(path, data) {
+  const sentAt = Date.now();
   const response = await fetch('/api/' + path, data === undefined ? {} : {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)
   });
   const result = await response.json();
   if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status });
+  if (typeof result.serverNow === 'number') serverOffset = result.serverNow - (sentAt + Date.now()) / 2;
   return result;
 }
 const errorAt = (target, error) => {
@@ -181,7 +187,7 @@ function clearRound() {
   }
   roundMap?.destroy();
   roundMap = null;
-  document.body.classList.remove('in-round');
+  document.body.classList.remove('in-round', 'round-starting');
 }
 
 function renderRoom() {
@@ -284,7 +290,7 @@ function confetti() {
 }
 function roundControls() {
   const me = room.players.find(p => p.id === room.me);
-  if (room.phase === 'playing') {
+  if (livePhase(room.phase)) {
     return `<button class="primary wide" id="guess" ${!guess || room.submitted ? 'disabled' : ''}>${room.submitted ? 'Tipp abgegeben' : 'Tipp abgeben'}</button>`;
   }
   return `<span class="round-points">${svg('pin')} ${number(me.roundScore)} Punkte in dieser Runde</span>`;
@@ -309,7 +315,7 @@ function updateRoundPanel() {
   if (markers) markers.innerHTML = otherMarkers();
   const submit = app.querySelector('#guess');
   if (submit) {
-    submit.disabled = !guess || room.submitted;
+    submit.disabled = !roundIsOpen() || !guess || room.submitted;
     submit.textContent = room.submitted ? 'Tipp abgegeben' : 'Tipp abgeben';
   }
   updateTimer();
@@ -317,14 +323,19 @@ function updateRoundPanel() {
 
 function renderRound() {
   document.body.classList.add('in-round');
-  const images = { controller: new AbortController(), urls: [] };
-  roundImages = images;
   const { phase, location, players, me, submitted } = room;
-  const playing = phase === 'playing';
+  const live = livePhase(phase);
   const finished = phase === 'finished';
   const result = finished ? outcome() : null;
   const localGuess = players.find(p => p.id === me).guess || guess;
-  app.innerHTML = `
+  const mapPanel = `
+    <aside class="round-map-panel panel ${mapExpanded ? 'expanded' : ''}" aria-label="Kartenbereich">
+      <div class="round-map-heading"><h2>${svg('map')} ${live ? 'Karte' : 'Auflösung'}</h2>${live ? '<button class="icon-button" id="expand-map" type="button" aria-controls="round-map"></button>' : ''}</div>
+      ${interactiveMap('round-map', `<div id="local-marker">${localGuess ? markerAt(localGuess, 'guess-marker') : ''}</div>
+        ${live ? '' : `${markerAt(location, 'answer-marker')}<div id="other-markers">${otherMarkers()}</div>`}`)}
+      <div class="round-map-footer">${roundControls()}<p class="error" id="error" role="status"></p></div>
+    </aside>`;
+  app.innerHTML = live ? `
     <section class="round-stage" aria-label="Spielrunde">
       <img class="round-photo" alt="Foto des gesuchten Standorts">
       <div class="round-hud">
@@ -332,46 +343,69 @@ function renderRound() {
         <details class="round-roster panel">
           <summary>${svg('users')} Spieler <span>${players.length}</span></summary>
           <div class="roster-inner"><div id="round-roster">${playerList()}</div>
-            <button class="secondary wide" data-action="leave">${finished ? 'Zur Startseite' : 'Lobby verlassen'}</button></div>
+            <button class="secondary wide" data-action="leave">Lobby verlassen</button></div>
         </details>
       </div>
-      ${playing ? '' : `<section class="round-result panel ${result?.won ? 'is-victory' : ''}">
-        <div class="square">${svg(finished ? 'trophy' : 'pin')}</div>
-        <h1>${safe(result?.title || location.name)}</h1>
-        <p>${safe(result?.description || 'Der grüne Pin zeigt den gesuchten Ort.')}</p>
-        ${finished ? '<button class="primary" data-action="leave">Zur Startseite</button>' : room.host ? '<button class="primary" data-action="next">Nächste Runde ' + svg('arrow') + '</button>' : '<span class="subtle">Warte auf den Host.</span>'}
-      </section>`}
+      ${mapPanel}
+      <section class="round-cover" aria-label="Rundenstart" ${roundIsOpen() ? 'hidden' : ''}>
+        <img src="/favicon.svg" width="70" height="70" alt="">
+        <p>Runde ${room.round} / ${room.total}</p>
+        <strong id="countdown" role="status"></strong>
+      </section>
+    </section>` : `
+    <section class="round-stage results-stage" aria-label="Rundenauswertung">
+      <div class="results-layout">
+        <section class="round-result panel ${result?.won ? 'is-victory' : ''}">
+          <div class="square">${svg(finished ? 'trophy' : 'pin')}</div>
+          <p class="eyebrow">${finished ? 'Endergebnis' : `Runde ${room.round} / ${room.total} abgeschlossen`}</p>
+          <h1>${safe(result?.title || location.name)}</h1>
+          <p>${safe(result?.description || 'Der grüne Pin zeigt den gesuchten Ort.')}</p>
+          ${finished ? `<p class="result-location">Letzter Standort: ${safe(location.name)}</p>` : ''}
+          <div id="round-roster">
+            <ol class="players result-players">${[...players].sort((a, b) => b.score - a.score).map(p => `<li>
+              <span><strong>${safe(p.name)}</strong><small>${p.id === me ? 'Du · ' : ''}${number(p.roundScore)} in dieser Runde</small></span><span>${number(p.score)} Pkt.</span>
+            </li>`).join('')}</ol>
+          </div>
+          ${finished ? '<button class="primary" data-action="leave">Zur Startseite</button>' : room.host ? '<button class="primary" data-action="next">Nächste Runde ' + svg('arrow') + '</button>' : '<p class="subtle">Warte auf den Host.</p>'}
+          ${finished ? '' : '<button class="secondary" data-action="leave">Lobby verlassen</button>'}
+        </section>
+        ${mapPanel}
+      </div>
       ${result?.won ? confetti() : ''}
-      <aside class="round-map-panel panel ${mapExpanded ? 'expanded' : ''}" aria-label="Kartenbereich">
-        <div class="round-map-heading"><h2>${svg('map')} Karte</h2><button class="icon-button" id="expand-map" type="button" aria-controls="round-map"></button></div>
-        ${interactiveMap('round-map', `<div id="local-marker">${localGuess ? markerAt(localGuess, 'guess-marker') : ''}</div>
-          ${playing ? '' : `${markerAt(location, 'answer-marker')}<div id="other-markers">${otherMarkers()}</div>`}`)}
-        <div class="round-map-footer">${roundControls()}<p class="error" id="error" role="status"></p></div>
-      </aside>
     </section>`;
   bindRoomActions();
-  loadRoundImage(app.querySelector('.round-photo'), location.image, images);
+  const images = live ? { controller: new AbortController(), urls: [], loaded: 0, readySent: false } : null;
+  roundImages = images;
+  if (live) loadRoundImage(app.querySelector('.round-photo'), location.image, images);
   const panel = app.querySelector('.round-map-panel');
   const expand = app.querySelector('#expand-map');
-  function labelToggle() {
-    expand.innerHTML = svg(mapExpanded ? 'collapse' : 'expand');
-    expand.setAttribute('aria-label', mapExpanded ? 'Karte verkleinern' : 'Karte vergrößern');
-    expand.setAttribute('aria-expanded', mapExpanded);
-  }
-  expand.onclick = () => {
-    mapExpanded = !mapExpanded;
-    panel.classList.toggle('expanded', mapExpanded);
+  if (expand) {
+    const labelToggle = () => {
+      expand.innerHTML = svg(mapExpanded ? 'collapse' : 'expand');
+      expand.setAttribute('aria-label', mapExpanded ? 'Karte verkleinern' : 'Karte vergrößern');
+      expand.setAttribute('aria-expanded', mapExpanded);
+    };
+    expand.onclick = () => {
+      mapExpanded = !mapExpanded;
+      panel.classList.toggle('expanded', mapExpanded);
+      labelToggle();
+    };
     labelToggle();
-  };
-  labelToggle();
+  }
   roundMap = bindMap('round-map', point => {
-    if (room.phase !== 'playing' || room.submitted || actionPending) return;
+    if (!live || !roundIsOpen() || room.submitted || actionPending) return;
     guess = point;
     app.querySelector('#local-marker').innerHTML = markerAt(point, 'guess-marker');
     app.querySelector('#guess').disabled = false;
     playSound('pin');
-  }, { path: room.map, sizes: room.mapSizes, tileLevels: room.tileLevels, headers: { Authorization: 'Bearer ' + stored.player } });
-  if (playing && !submitted) app.querySelector('#guess').onclick = () => roomAction('guess', guess);
+  }, {
+    path: room.map, sizes: room.mapSizes, tileLevels: room.tileLevels,
+    headers: { Authorization: 'Bearer ' + stored.player },
+    onReady: live ? () => { images.loaded++; } : undefined
+  });
+  if (live && !submitted) app.querySelector('#guess').onclick = () => {
+    if (roundIsOpen() && guess) roomAction('guess', { ...guess, round: room.round });
+  };
   updateTimer();
 }
 
@@ -387,6 +421,8 @@ async function loadRoundImage(image, path, images) {
     const url = URL.createObjectURL(blob);
     images.urls.push(url);
     image.src = url;
+    await image.decode();
+    if (images === roundImages) images.loaded++;
   } catch (error) {
     if (images === roundImages) errorAt('#error', error);
   }
@@ -395,29 +431,54 @@ async function loadRoundImage(image, path, images) {
 function updateTimer() {
   const timer = app.querySelector('#timer');
   if (!timer) return;
-  const seconds = room.deadline ? Math.max(0, Math.ceil((room.deadline - Date.now()) / 1000)) : null;
-  const label = seconds === null ? 'Auswertung' : seconds + ' s';
+  const now = serverTime();
+  const cover = app.querySelector('.round-cover');
+  const waiting = !room.startsAt || now < room.startsAt;
+  if (waiting) {
+    const counter = app.querySelector('#countdown');
+    const value = room.startsAt ? String(Math.min(3, Math.ceil((room.startsAt - now) / 1000))) : 'Bilder werden geladen …';
+    if (counter.textContent !== value) {
+      counter.textContent = value;
+      counter.classList.toggle('countdown-number', Boolean(room.startsAt));
+      if (room.startsAt) playSound('tick');
+    }
+    const images = roundImages;
+    if (room.phase === 'preparing' && images?.loaded === 2 && !images.readySent && !actionPending) {
+      images.readySent = true;
+      roomAction('ready', { round: room.round });
+    }
+  } else if (!cover.hidden) {
+    playSound('start');
+  }
+  cover.hidden = !waiting;
+  document.body.classList.toggle('round-starting', waiting);
+  app.querySelector('.round-hud').inert = waiting;
+  app.querySelector('.round-map-panel').inert = waiting;
+  app.querySelector('#guess').disabled = !roundIsOpen() || !guess || room.submitted;
+  const seconds = room.deadline ? Math.max(0, Math.ceil((room.deadline - now) / 1000)) : null;
+  const label = seconds === null ? '' : seconds + ' s';
   if (timer.textContent !== label) timer.textContent = label;
   timer.classList.toggle('urgent', seconds !== null && seconds <= 5);
-  if (seconds !== lastSecond && seconds > 0 && seconds <= 5 && !room.submitted) playSound('tick');
+  if (!waiting && seconds !== lastSecond && seconds > 0 && seconds <= 5 && !room.submitted) playSound('tick');
   lastSecond = seconds;
 }
 function applyRoom(next) {
   const previous = room;
   const sameStage = previous && next.phase === previous.phase && next.round === previous.round;
   if (sameStage && next.host === previous.host && next.mode === previous.mode &&
+      next.startsAt === previous.startsAt && next.deadline === previous.deadline &&
       JSON.stringify(next.settings) === JSON.stringify(previous.settings) &&
       JSON.stringify(next.players) === JSON.stringify(previous.players)) return;
-  if (!sameStage) {
-    if (!previous || next.round !== previous.round || next.phase === 'playing') guess = null;
+  const keepRound = previous && next.round === previous.round && livePhase(next.phase) && livePhase(previous.phase);
+  if (!previous || next.round !== previous.round || (previous.phase === 'lobby' && livePhase(next.phase))) {
+    guess = null;
     lastSecond = null;
   }
   room = next;
-  if (sameStage && next.phase !== 'lobby' && next.host === previous.host) updateRoundPanel();
+  if (keepRound) updateRoundPanel();
   else renderRoom();
   if (!sameStage && previous) {
-    if (next.phase === 'playing') playSound('start');
-    else if (next.phase === 'finished') playSound(outcome().won ? 'victory' : 'reveal');
+    if (next.phase === 'finished') playSound(outcome().won ? 'victory' : 'reveal');
     else if (next.phase === 'reveal') playSound('reveal');
   }
 }
@@ -684,8 +745,12 @@ try {
       }
     }).catch(() => {});
     await sync();
-    setInterval(sync, 1200);
-    setInterval(updateTimer, 250);
+    const poll = async () => {
+      await sync();
+      setTimeout(poll, room?.phase === 'preparing' ? 350 : 1200);
+    };
+    setTimeout(poll, 1200);
+    setInterval(updateTimer, 100);
   }
 } catch (error) {
   app.innerHTML = '<section class="intro"><h1>Astro<em>Geo</em></h1><p role="status">' + safe(error.message) + '</p></section>';

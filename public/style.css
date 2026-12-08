@@ -190,7 +190,20 @@ footer svg { width: 13px; height: 13px; }
 .round-map-footer { padding: 8px; }
 .round-map-footer .wide { margin: 0; }
 .round-points { display: inline-flex; gap: 6px; align-items: center; padding: 4px; color: #ded8ef; font-size: 12px; }
-.round-result { position: absolute; z-index: 1; inset: max(125px, 25svh) auto auto 18px; max-width: min(375px, calc(100vw - 36px)); padding: 17px; box-shadow: 0 10px 40px #0007; }
+.round-cover { position: absolute; z-index: 3; inset: 0; display: grid; place-content: center; justify-items: center; gap: 8px; padding: 22px; background: radial-gradient(ellipse at 50% 40%, #30224f, #13121e 64%, #101117); text-align: center; }
+.round-cover[hidden] { display: none; }
+.round-cover p { margin: 3px 0; color: #c4b1f5; font-weight: 750; }
+.round-cover strong { font-size: clamp(20px, 5vw, 36px); }
+.round-cover .countdown-number { font-size: clamp(96px, 26vw, 240px); line-height: 1; font-variant-numeric: tabular-nums; color: #eee5ff; text-shadow: 0 0 45px #a87aff66; }
+.in-round.round-starting .topbar { visibility: hidden; }
+.results-stage { overflow: auto; padding: 76px 24px 24px; background: radial-gradient(ellipse at 25% 7%, #29213e, #101117 64%); }
+.results-layout { width: min(1200px, 100%); margin: 0 auto; display: grid; grid-template-columns: minmax(270px, 350px) minmax(0, 1fr); align-items: start; gap: 18px; }
+.round-result { min-width: 0; padding: clamp(14px, 3vw, 24px); box-shadow: 0 10px 40px #0007; }
+.round-result .eyebrow { margin-top: 12px; color: var(--violet); }
+.result-players { max-height: 34svh; overflow-y: auto; }
+.round-result .secondary { margin-top: 9px; }
+.results-stage .round-map-panel { position: static; width: auto; }
+.results-stage #round-map { height: min(66svh, 660px); }
 .round-result h1 { font-size: clamp(25px, 4vw, 42px); overflow-wrap: anywhere; }
 .round-result p { margin: 5px 0 10px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .round-result.is-victory { border-color: #b99553; animation: victory-in .5s ease-out both; }
@@ -214,9 +227,9 @@ footer svg { width: 13px; height: 13px; }
   .round-hud { inset: 63px auto auto 9px; }
   .round-map-panel { right: 9px; bottom: max(9px, env(safe-area-inset-bottom)); width: min(270px, calc(100vw - 18px)); }
   .round-map-panel.expanded { width: calc(100vw - 18px); }
-  .round-result { top: 137px; left: 9px; padding: 10px; max-width: calc(100vw - 18px); }
-  .round-result .square { height: 29px; width: 29px; }
-  .round-result .primary { min-height: 32px; padding: 6px 8px; }
+  .results-stage { padding: 66px 9px 12px; }
+  .results-layout { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .results-stage #round-map { height: min(52svh, 460px); }
 }
 @media (prefers-reduced-motion: reduce) {
   .round-result.is-victory { animation: none; }

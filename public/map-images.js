@@ -47,7 +47,7 @@ export async function buildTilePyramid(source, savePreview, saveTiles) {
   }
 }
 
-export function progressiveMap(image, { path, sizes, tileLevels, headers, onError }) {
+export function progressiveMap(image, { path, sizes, tileLevels, headers, onError, onReady }) {
   const abort = new AbortController();
   const tiles = tileLevels?.length ? tileLayer(image.parentElement.querySelector('.map-tiles'), path, tileLevels, headers) : null;
   const levels = sizes?.length ? sizes : [0];
@@ -74,7 +74,9 @@ export function progressiveMap(image, { path, sizes, tileLevels, headers, onErro
       if (objectUrl) URL.revokeObjectURL(objectUrl);
       objectUrl = nextUrl;
       nextUrl = undefined;
+      const firstImage = displayed < 0;
       displayed = index;
+      if (firstImage) onReady?.();
     } catch (error) {
       if (!abort.signal.aborted && displayed < 0 && index === attempted) onError(error);
     } finally {

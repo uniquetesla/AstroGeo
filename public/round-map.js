@@ -40,7 +40,7 @@ export function mountRoundMap(viewport, onPoint, onDetail) {
     draw();
   }
   function zoomTo(factor, from, to = from) {
-    const next = clamp(scale * factor, 1, 8);
+    const next = clamp(scale * factor, 1, 16);
     x = to.x - (from.x - x) * next / scale;
     y = to.y - (from.y - y) * next / scale;
     scale = next;
