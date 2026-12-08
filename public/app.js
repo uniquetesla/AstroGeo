@@ -90,6 +90,7 @@ function bindMap(id, onPoint, source) {
 }
 
 function home() {
+  document.querySelector('#room-settings-dialog')?.close();
   clearRound();
   app.innerHTML = `
     <section class="landing panel">
@@ -184,12 +185,13 @@ function clearRound() {
 }
 
 function renderRoom() {
+  if (room.phase !== 'lobby' || !room.host) document.querySelector('#room-settings-dialog')?.close();
   clearRound();
   if (room.phase !== 'lobby') {
     renderRound();
     return;
   }
-  const { code, mode, players } = room;
+  const { code, mode, players, settings } = room;
   const capacity = { '1v1': 2, '2v2': 4, free4all: 20 }[mode];
   app.innerHTML = `
     <section class="intro room-intro"><div class="eyebrow">${svg('users')} ${safe(modes[mode][0])}</div>
@@ -199,17 +201,66 @@ function renderRoom() {
       <aside class="panel lobby-panel">
         <div class="lobby-title"><div class="square">${svg('users')}</div><div><h2>Spieler</h2><p>${players.length} / ${capacity} Plätze belegt</p></div></div>
         ${playerList()}
-        ${room.host ? `<button class="primary wide" data-action="start">Partie starten ${svg('arrow')}</button>` : '<p class="subtle">Warte auf den Host.</p>'}
+        <dl class="room-settings-summary">
+          <div><dt>Rundenzahl</dt><dd>${settings.roundCount}</dd></div>
+          <div><dt>Zeit pro Runde</dt><dd>${settings.roundTime} s</dd></div>
+        </dl>
+        ${room.host ? `<button class="secondary wide" id="open-room-settings" type="button">Lobby-Einstellungen</button><button class="primary wide" data-action="start">Partie starten ${svg('arrow')}</button>` : '<p class="subtle">Warte auf den Host.</p>'}
         <button class="secondary wide" data-action="leave">Lobby verlassen</button>
         <p class="error" id="error" role="status"></p>
       </aside>
     </div>`;
   bindRoomActions();
+  const settingsButton = app.querySelector('#open-room-settings');
+  if (settingsButton) settingsButton.onclick = openRoomSettings;
   const copy = app.querySelector('#copy');
   copy.onclick = async () => {
     try { await navigator.clipboard.writeText(code); copy.textContent = 'Kopiert'; }
     catch { copy.textContent = code; }
   };
+}
+
+function openRoomSettings() {
+  const { roundCount, roundTime, availableRounds } = room.settings;
+  const dialog = document.createElement('dialog');
+  dialog.className = 'lobby-dialog panel';
+  dialog.id = 'room-settings-dialog';
+  dialog.setAttribute('aria-labelledby', 'room-settings-title');
+  dialog.innerHTML = `
+    <form class="lobby-panel">
+      <div class="dialog-head"><h2 id="room-settings-title">Lobby-Einstellungen</h2><button class="icon-button" id="close-room-settings" type="button" aria-label="Schließen">${svg('close')}</button></div>
+      <label for="room-mode">Spielmodus</label>
+      <select id="room-mode" name="mode">
+        ${Object.entries(modes).map(([id, details]) => `<option value="${id}" ${room.mode === id ? 'selected' : ''}>${id === 'free4all' ? details[0] : id} · ${details[1]}</option>`).join('')}
+      </select>
+      <label for="room-round-count">Rundenzahl</label>
+      <input id="room-round-count" name="roundCount" type="number" min="1" max="${Math.max(1, availableRounds)}" value="${Math.min(roundCount, Math.max(1, availableRounds))}" aria-describedby="room-round-hint" required>
+      <p class="subtle room-round-hint" id="room-round-hint">${availableRounds ? 'Bis zu ' + availableRounds + ' Runden mit unterschiedlichen Standorten.' : 'Für den Spielstart fehlt ein Standort.'}</p>
+      <label for="room-round-time">Zeit pro Runde</label>
+      <select id="room-round-time" name="roundTime">
+        ${[30, 60, 90, 120].map(time => `<option value="${time}" ${roundTime === time ? 'selected' : ''}>${time} Sekunden</option>`).join('')}
+      </select>
+      <button class="primary wide" type="submit">Einstellungen speichern</button>
+      <p class="error" id="room-settings-error" role="status"></p>
+    </form>`;
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  dialog.querySelector('#close-room-settings').onclick = () => dialog.close();
+  const form = dialog.querySelector('form');
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const fields = new FormData(form);
+    const submit = form.querySelector('[type="submit"]');
+    submit.disabled = true;
+    const saved = await roomAction('settings', {
+      mode: fields.get('mode'), roundCount: Number(fields.get('roundCount')), roundTime: Number(fields.get('roundTime'))
+    }, '#room-settings-error');
+    if (saved) {
+      dialog.close();
+      app.querySelector('#open-room-settings')?.focus();
+    } else submit.disabled = false;
+  };
+  document.body.append(dialog);
+  dialog.showModal();
 }
 
 function outcome() {
@@ -354,7 +405,9 @@ function updateTimer() {
 function applyRoom(next) {
   const previous = room;
   const sameStage = previous && next.phase === previous.phase && next.round === previous.round;
-  if (sameStage && next.host === previous.host && JSON.stringify(next.players) === JSON.stringify(previous.players)) return;
+  if (sameStage && next.host === previous.host && next.mode === previous.mode &&
+      JSON.stringify(next.settings) === JSON.stringify(previous.settings) &&
+      JSON.stringify(next.players) === JSON.stringify(previous.players)) return;
   if (!sameStage) {
     if (!previous || next.round !== previous.round || next.phase === 'playing') guess = null;
     lastSecond = null;
@@ -368,7 +421,7 @@ function applyRoom(next) {
     else if (next.phase === 'reveal') playSound('reveal');
   }
 }
-async function roomAction(action, data = {}) {
+async function roomAction(action, data = {}, errorTarget = '#error') {
   if (!stored || actionPending) return;
   actionPending = true;
   generation++;
@@ -383,7 +436,11 @@ async function roomAction(action, data = {}) {
       if (action === 'guess' && next.phase === 'playing') playSound('submit');
       applyRoom(next);
     }
-  } catch (error) { errorAt('#error', error); }
+    return true;
+  } catch (error) {
+    errorAt(errorTarget, error);
+    return false;
+  }
   finally { actionPending = false; }
 }
 let polling = false;
