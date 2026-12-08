@@ -1,4 +1,4 @@
-import { makeMapVariants, progressiveMap } from './map-images.js';
+import { buildTilePyramid, progressiveMap } from './map-images.js';
 import { mountRoundMap } from './round-map.js';
 import { playSound, soundEnabled, toggleSound, unlockSound } from './sound.js';
 
@@ -71,7 +71,7 @@ const markerAt = (p, cls, label = '') => '<span title="' + safe(label) + '" clas
 function interactiveMap(id, markers) {
   return `<div class="interactive-map">
     <div id="${id}" class="map-viewport" tabindex="0" role="region" aria-label="Interaktive Karte. Mit Pfeiltasten verschieben, mit Plus und Minus zoomen, mit Enter einen Pin setzen.">
-      <div class="round-map-surface"><img alt="Karte des Spielgebiets" draggable="false">${markers}</div>
+      <div class="round-map-surface"><img alt="Karte des Spielgebiets" draggable="false"><div class="map-tiles" aria-hidden="true"></div>${markers}</div>
     </div>
     <div class="map-controls">
       <button type="button" data-map-zoom="in" aria-label="Hineinzoomen">${svg('plus')}</button>
@@ -86,7 +86,7 @@ function bindMap(id, onPoint, source) {
   const controller = mountRoundMap(viewport, onPoint, image.detail);
   controls.querySelector('[data-map-zoom="in"]').onclick = () => controller.zoom(1.5);
   controls.querySelector('[data-map-zoom="out"]').onclick = () => controller.zoom(1 / 1.5);
-  return { destroy() { controller.destroy(); image.destroy(); } };
+  return { centerOn: controller.centerOn, destroy() { controller.destroy(); image.destroy(); } };
 }
 
 function home() {
@@ -319,7 +319,7 @@ function renderRound() {
     app.querySelector('#local-marker').innerHTML = markerAt(point, 'guess-marker');
     app.querySelector('#guess').disabled = false;
     playSound('pin');
-  }, { path: room.map, sizes: room.mapSizes, headers: { Authorization: 'Bearer ' + stored.player } });
+  }, { path: room.map, sizes: room.mapSizes, tileLevels: room.tileLevels, headers: { Authorization: 'Bearer ' + stored.player } });
   if (playing && !submitted) app.querySelector('#guess').onclick = () => roomAction('guess', guess);
   updateTimer();
 }
@@ -435,6 +435,7 @@ async function admin() {
     return;
   }
   let selectedPoint;
+  let editing;
   const accept = 'accept="image/png,image/jpeg,image/webp"';
   app.insertAdjacentHTML('beforeend', `<div class="dashboard admin-dashboard">
     <div class="left-column">
@@ -444,21 +445,23 @@ async function admin() {
         ${content.map ? '<p class="map-tip" id="coordinates" aria-live="polite">Ziehe zum Verschieben, zoome und tippe auf den Standort.</p>' : ''}
       </section>
       <section class="panel lobby-panel"><h2>Gespeicherte Orte</h2>
-        <ul class="players">${content.locations.map(place => `<li><span><strong>${safe(place.name)}</strong><small>${(place.x * 100).toFixed(1)} % / ${(place.y * 100).toFixed(1)} %</small></span><button class="secondary" data-delete="${safe(place.id)}">Löschen</button></li>`).join('') || '<li>Keine Orte gespeichert.</li>'}</ul>
+        <ul class="players">${content.locations.map(place => `<li><span><strong>${safe(place.name)}</strong><small>${(place.x * 100).toFixed(1)} % / ${(place.y * 100).toFixed(1)} %</small></span><div class="place-actions"><button class="secondary" data-edit="${safe(place.id)}">Bearbeiten</button><button class="secondary" data-delete="${safe(place.id)}">Löschen</button></div></li>`).join('') || '<li>Keine Orte gespeichert.</li>'}</ul>
       </section>
     </div>
     <aside class="right-column">
       <form class="panel lobby-panel" id="place">
-        <h2>Neuer Standort</h2>
+        <h2 id="place-heading">Neuer Standort</h2>
         <label for="place-name">Name</label><input id="place-name" maxlength="80" required>
         <label for="photo">Standortfoto</label><input id="photo" type="file" ${accept} required>
+        <p id="photo-hint" class="subtle" hidden>Ohne neue Datei bleibt das bisherige Foto gespeichert.</p>
         <button id="save-place" class="primary wide" disabled>Ort speichern</button>
+        <button id="cancel-edit" class="secondary wide" type="button" hidden>Bearbeitung abbrechen</button>
       </form>
       <form class="panel lobby-panel" id="replace-map">
         <h2>Spielkarte importieren</h2>
         <label for="map-file">Kartendatei</label><input id="map-file" type="file" ${accept} required>
         <button class="secondary wide">Karte speichern</button>
-        ${content.map && !content.mapSizes.length ? '<button id="optimize-map" type="button" class="secondary wide">Vorhandene Karte optimieren</button>' : ''}
+        ${content.map && !content.tilesReady ? '<button id="optimize-map" type="button" class="secondary wide">Kartenkacheln erstellen</button>' : ''}
       </form>
       <section class="panel lobby-panel">
         <h2>Statistiken</h2>
@@ -469,14 +472,41 @@ async function admin() {
     </aside>
     <p class="error admin-error" id="error" role="status"></p>
   </div>`);
-  if (content.map) {
-    adminMap = bindMap('admin-map', point => {
-      selectedPoint = point;
-      app.querySelector('#admin-marker').innerHTML = markerAt(point, 'guess-marker');
-      app.querySelector('#save-place').disabled = false;
-      app.querySelector('#coordinates').textContent = 'Position: ' + (point.x * 100).toFixed(1) + ' % / ' + (point.y * 100).toFixed(1) + ' %';
-    }, { path: content.map, sizes: content.mapSizes });
+  function selectPoint(point) {
+    selectedPoint = point;
+    const radius = content.fullScoreRadius * 200;
+    app.querySelector('#admin-marker').innerHTML = `<span class="score-radius" aria-hidden="true" style="left:${point.x * 100}%;top:${point.y * 100}%;width:${radius}%;height:${radius}%"></span>` + markerAt(point, 'guess-marker');
+    app.querySelector('#save-place').disabled = false;
+    app.querySelector('#coordinates').textContent = 'Position: ' + (point.x * 100).toFixed(1) + ' % / ' + (point.y * 100).toFixed(1) + ' % · Kreis: 5.000 Punkte';
   }
+  if (content.map) {
+    adminMap = bindMap('admin-map', selectPoint, { path: content.map, sizes: content.mapSizes, tileLevels: content.tileLevels });
+  }
+  const form = app.querySelector('#place');
+  function editPlace(place) {
+    editing = place;
+    form.reset();
+    form.querySelector('#place-heading').textContent = place ? 'Standort bearbeiten' : 'Neuer Standort';
+    form.querySelector('#place-name').value = place?.name ?? '';
+    form.querySelector('#photo').required = !place;
+    form.querySelector('#photo-hint').hidden = !place;
+    form.querySelector('#cancel-edit').hidden = !place;
+    form.querySelector('#save-place').textContent = place ? 'Änderungen speichern' : 'Ort speichern';
+    if (place) {
+      selectPoint({ x: place.x, y: place.y });
+      adminMap.centerOn(place);
+      form.querySelector('#place-name').focus();
+    } else {
+      selectedPoint = null;
+      app.querySelector('#admin-marker').replaceChildren();
+      app.querySelector('#save-place').disabled = true;
+      app.querySelector('#coordinates').textContent = 'Ziehe zum Verschieben, zoome und tippe auf den Standort.';
+    }
+  }
+  form.querySelector('#cancel-edit').onclick = () => editPlace();
+  app.querySelectorAll('[data-edit]').forEach(button => button.onclick = () => {
+    if (!actionPending) editPlace(content.locations.find(place => place.id === button.dataset.edit));
+  });
   const change = async (endpoint, payload) => {
     if (actionPending) return;
     actionPending = true;
@@ -484,11 +514,15 @@ async function admin() {
     catch (error) { errorAt('#error', error); }
     finally { actionPending = false; }
   };
-  document.querySelector('#place').onsubmit = event => {
+  form.onsubmit = event => {
     event.preventDefault();
-    change('location', async () => {
+    change(editing ? 'location/edit' : 'location', async () => {
       if (!selectedPoint) throw new Error('Markiere zuerst den Standort auf der Karte.');
-      return { ...selectedPoint, name: document.querySelector('#place-name').value, image: await fileData(document.querySelector('#photo').files[0]) };
+      const file = form.querySelector('#photo').files[0];
+      return {
+        ...selectedPoint, name: form.querySelector('#place-name').value,
+        id: editing?.id, image: file || !editing ? await fileData(file) : undefined
+      };
     });
   };
   const mapForm = app.querySelector('#replace-map');
@@ -501,10 +535,19 @@ async function admin() {
     button.disabled = true;
     button.textContent = 'Karte wird optimiert …';
     try {
-      const variants = await makeMapVariants(source);
+      const original = upload ? source : await fetch(content.map).then(response => {
+        if (!response.ok) throw new Error('Das Original der Karte konnte nicht geladen werden.');
+        return response.blob();
+      });
       const map = upload ? (await api('admin/map', { image: await fileData(source) })).map : content.map;
       try {
-        await api('admin/map-variants', { map, variants });
+        await buildTilePyramid(original,
+          variants => api('admin/map-variants', { map, variants }),
+          batch => {
+            button.textContent = 'Kacheln werden erstellt · ' + number(batch.size) + ' px';
+            return api('admin/map-tiles', { map, ...batch });
+          }
+        );
       } catch (error) {
         if (upload) await admin();
         throw error;
@@ -527,14 +570,7 @@ async function admin() {
     }
     saveOptimizedMap(file, true);
   };
-  if (optimize) optimize.onclick = () => {
-    const original = app.querySelector('#admin-map img');
-    if (!original.naturalWidth) {
-      errorAt('#error', new Error('Warte, bis die Karte geladen ist.'));
-      return;
-    }
-    saveOptimizedMap(original, false);
-  };
+  if (optimize) optimize.onclick = () => saveOptimizedMap(null, false);
   document.querySelectorAll('[data-delete]').forEach(btn => btn.onclick = () => {
     if (confirm('Diesen Standort löschen?')) change('delete', () => ({ id: btn.dataset.delete }));
   });

@@ -19,6 +19,10 @@ db.exec(`
     image_id TEXT NOT NULL, size INTEGER NOT NULL, bytes BLOB NOT NULL,
     PRIMARY KEY (image_id, size)
   );
+  CREATE TABLE IF NOT EXISTS map_tiles (
+    image_id TEXT NOT NULL, size INTEGER NOT NULL, col INTEGER NOT NULL, row INTEGER NOT NULL, bytes BLOB NOT NULL,
+    PRIMARY KEY (image_id, size, col, row)
+  );
   CREATE TABLE IF NOT EXISTS locations (id TEXT PRIMARY KEY, name TEXT, x REAL, y REAL, image TEXT);
   CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT);
   CREATE TABLE IF NOT EXISTS results (match TEXT, player TEXT, name TEXT, mode TEXT,
@@ -27,6 +31,10 @@ db.exec(`
 const getMap = () => db.prepare("SELECT value FROM config WHERE key='map'").get()?.value || null;
 const mapLevels = [512, 1024, 2048, 4096];
 const mapSizes = url => url ? db.prepare('SELECT size FROM map_variants WHERE image_id=? ORDER BY size').all(url.slice(7)).map(row => row.size) : [];
+const tileSizes = [1024, 2048, 4096, 8192];
+const fullScoreRadius = .01;
+const tileLevels = map => map ? db.prepare('SELECT size FROM map_tiles WHERE image_id=? GROUP BY size HAVING COUNT(*)=(size/512)*(size/512) ORDER BY size').all(map.slice(7)).map(row => row.size) : [];
+const tilesReady = map => Boolean(map && db.prepare('SELECT 1 FROM config WHERE key=?').get('tiles:' + map.slice(7)));
 const locations = () => db.prepare('SELECT * FROM locations').all();
 const rooms = new Map();
 const limits = { '1v1': [2, 2], '2v2': [4, 4], free4all: [1, 20] };
@@ -74,7 +82,7 @@ const member = (room, session) => isToken(session) && room?.players.find(p => p.
 function state(room, player) {
   const location = room.rounds?.[room.round];
   return { code: room.code, mode: room.mode, phase: room.phase, host: room.host === player.id,
-    map: location ? roundMedia(room, 'map') : null, mapSizes: location ? mapSizes(room.map) : [], round: room.round + 1, total: room.rounds?.length || 0,
+    map: location ? roundMedia(room, 'map') : null, mapSizes: location ? mapSizes(room.map) : [], tileLevels: location ? tileLevels(room.map) : [], round: room.round + 1, total: room.rounds?.length || 0,
     deadline: room.deadline, me: player.id, submitted: !!player.guess,
     players: room.players.map(({ id, name, score, team, guess, roundScore }) => ({
       id, name, score, team, submitted: !!guess, roundScore,
@@ -95,7 +103,11 @@ function settle(room) {
   if (room.phase !== 'playing') return;
   const location = room.rounds[room.round];
   const finalRound = room.round === room.rounds.length - 1;
-  const scores = room.players.map(p => p.guess ? Math.round(5000 * Math.exp(-5 * Math.hypot(p.guess.x - location.x, p.guess.y - location.y))) : 0);
+  const scores = room.players.map(p => {
+    if (!p.guess) return 0;
+    const distance = Math.hypot(p.guess.x - location.x, p.guess.y - location.y);
+    return distance <= fullScoreRadius + Number.EPSILON ? 5000 : Math.min(4999, Math.round(5000 * Math.exp(-5 * (distance - fullScoreRadius))));
+  });
   if (finalRound) {
     const totals = room.players.map((p, index) => p.score + scores[index]);
     const ranking = room.mode === '2v2' ? room.players.map(p => room.players.reduce((sum, member, i) => sum + (member.team === p.team ? totals[i] : 0), 0)) : totals;
@@ -140,7 +152,7 @@ async function api(req, res, path) {
   if (path.startsWith('/api/admin/')) {
     if (!isAdmin(req)) throw fail(401, 'Bitte melde dich an.');
     limit(req, res, 'admin', 120, 60_000);
-    const upload = path === '/api/admin/map' || path === '/api/admin/location' || path === '/api/admin/map-variants';
+    const upload = ['/api/admin/map', '/api/admin/location', '/api/admin/location/edit', '/api/admin/map-variants', '/api/admin/map-tiles'].includes(path);
     const body = post ? await input(req, upload ? 14 * 1024 * 1024 : 4096) : {};
     if (path === '/api/admin/logout' && post) {
       logout(req, res);
@@ -153,7 +165,7 @@ async function api(req, res, path) {
     }
     if (path === '/api/admin/content' && get) {
       const map = getMap();
-      return send(res, 200, { map, mapSizes: mapSizes(map), locations: locations() });
+      return send(res, 200, { map, mapSizes: mapSizes(map), tileLevels: tileLevels(map), tilesReady: tilesReady(map), fullScoreRadius, locations: locations() });
     }
     if (path === '/api/admin/map-variants' && post) {
       const map = getMap();
@@ -176,16 +188,49 @@ async function api(req, res, path) {
       } catch (error) { db.exec('ROLLBACK'); throw error; }
       return send(res, 200, { sizes: mapSizes(map) });
     }
+    if (path === '/api/admin/map-tiles' && post) {
+      const map = getMap();
+      if (!map || map !== body.map) throw fail(409, 'Die Spielkarte wurde zwischenzeitlich geändert.');
+      const { size, tiles } = body;
+      const count = size / 512;
+      if (!tileSizes.includes(size) || !Array.isArray(tiles) || !tiles.length || tiles.length > 12) throw fail(400, 'Ungültige Kartenkacheln.');
+      const images = tiles.map(tile => {
+        if (!tile || ![tile.col, tile.row].every(value => Number.isInteger(value) && value >= 0 && value < count)) throw fail(400, 'Ungültige Kartenkachel.');
+        const match = typeof tile.image === 'string' && /^data:image\/webp;base64,([A-Za-z0-9+/=]+)$/.exec(tile.image);
+        const bytes = match && Buffer.from(match[1], 'base64');
+        if (!bytes || bytes.length > 512 * 1024 || bytes.toString('ascii', 0, 4) !== 'RIFF' || bytes.toString('ascii', 8, 12) !== 'WEBP') throw fail(400, 'Ungültiges Kachelbild.');
+        return { col: tile.col, row: tile.row, bytes };
+      });
+      const id = map.slice(7);
+      const insert = db.prepare('INSERT INTO map_tiles VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING');
+      db.exec('BEGIN');
+      try {
+        for (const tile of images) insert.run(id, size, tile.col, tile.row, tile.bytes);
+        if (body.complete === true) {
+          if (!tileLevels(map).includes(size)) throw fail(409, 'Die Kartenstufe ist noch nicht vollständig.');
+          db.prepare("INSERT INTO config VALUES (?, '1') ON CONFLICT DO NOTHING").run('tiles:' + id);
+        }
+        db.exec('COMMIT');
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+      return send(res, 200, { ok: true });
+    }
     if (path === '/api/admin/map' && post) {
       if (locations().length) throw fail(409, 'Lösche zuerst die Orte, damit keine alten Koordinaten auf die neue Karte übertragen werden.');
       const map = imageUpload(body.image);
       db.prepare("INSERT INTO config VALUES ('map', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(map);
       return send(res, 200, { map });
     }
-    if (path === '/api/admin/location' && post) {
+    if (post && ['/api/admin/location', '/api/admin/location/edit'].includes(path)) {
       if (!getMap()) throw fail(409, 'Lade zuerst eine Spielkarte hoch.');
       const name = clean(body.name, 80);
       if (!name || !point(body)) throw fail(400, 'Gib einen Namen ein und markiere den Ort auf der Karte.');
+      if (path.endsWith('/edit')) {
+        const original = db.prepare('SELECT image FROM locations WHERE id=?').get(typeof body.id === 'string' ? body.id : '');
+        if (!original) throw fail(404, 'Der Standort wurde nicht gefunden.');
+        const image = body.image === undefined ? original.image : imageUpload(body.image);
+        db.prepare('UPDATE locations SET name=?, x=?, y=?, image=? WHERE id=?').run(name, body.x, body.y, image, body.id);
+        return send(res, 200, { ok: true });
+      }
       const image = imageUpload(body.image);
       db.prepare('INSERT INTO locations VALUES (?, ?, ?, ?, ?)').run(token(), name, body.x, body.y, image);
       return send(res, 201, { ok: true });
@@ -277,9 +322,12 @@ async function api(req, res, path) {
 }
 
 const files = { '/': ['index.html', 'text/html'], '/setup': ['index.html', 'text/html'], '/statistiken': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/round-map.js': ['round-map.js', 'text/javascript'], '/sound.js': ['sound.js', 'text/javascript'], '/map-images.js': ['map-images.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/scene.webp': ['scene.webp', 'image/webp'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'] };
-function sendImage(req, res, url, size) {
+function sendImage(req, res, url, size, tile) {
   const match = /^\/media\/([a-f0-9]{48})$/.exec(url || '');
-  const image = match && (mapLevels.includes(size) &&
+  const coordinates = tile && /^(1024|2048|4096|8192),(\d{1,2}),(\d{1,2})$/.exec(tile);
+  const image = tile !== undefined && tile !== null
+    ? match && coordinates && db.prepare("SELECT 'image/webp' AS mime, bytes FROM map_tiles WHERE image_id=? AND size=? AND col=? AND row=?").get(match[1], ...coordinates.slice(1).map(Number))
+    : match && (mapLevels.includes(size) &&
     db.prepare("SELECT 'image/webp' AS mime, bytes FROM map_variants WHERE image_id=? AND size=?").get(match[1], size) ||
     db.prepare('SELECT mime, bytes FROM images WHERE id=?').get(match[1]));
   if (!image) throw fail(404, 'Bild fehlt.');
@@ -298,6 +346,7 @@ const server = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_00
     const url = new URL(req.url, 'http://localhost');
     const path = url.pathname;
     const size = Number(url.searchParams.get('size'));
+    const tile = url.searchParams.get('tile');
     if (path.startsWith('/api/')) {
       res.setHeader('Cache-Control', 'no-store');
       return await api(req, res, path);
@@ -310,8 +359,8 @@ const server = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_00
     if (path.startsWith('/media/')) {
       res.setHeader('Cache-Control', 'no-store');
       if (!isAdmin(req)) throw fail(404, 'Bild fehlt.');
-      limit(req, res, 'admin-media', 180, 60_000);
-      return sendImage(req, res, path, size);
+      limit(req, res, tile === null ? 'admin-media' : 'admin-tiles', tile === null ? 180 : 800, 60_000);
+      return sendImage(req, res, path, size, tile);
     }
     if (path.startsWith('/round-image/')) {
       res.setHeader('Cache-Control', 'no-store');
@@ -319,8 +368,9 @@ const server = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_00
       const room = route && rooms.get(route[1]);
       const session = req.headers.authorization?.match(/^Bearer ([a-f0-9]{48})$/)?.[1];
       if (!member(room, session) || !room.rounds || room.round + 1 !== Number(route[2])) throw fail(404, 'Bild fehlt.');
-      limit(req, res, 'round-media', 120, 60_000, session);
-      return route[3] === 'map' ? sendImage(req, res, room.map, size) : sendImage(req, res, room.rounds[room.round].image);
+      const isTile = route[3] === 'map' && tile !== null;
+      limit(req, res, isTile ? 'round-tiles' : 'round-media', isTile ? 800 : 120, 60_000, session);
+      return route[3] === 'map' ? sendImage(req, res, room.map, size, tile) : sendImage(req, res, room.rounds[room.round].image);
     }
     if (path === '/setup') {
       res.setHeader('Cache-Control', 'no-store');
