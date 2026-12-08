@@ -17,9 +17,9 @@ Der Dienst lauscht standardmäßig auf `127.0.0.1:3000`. `PORT` und `HOST` lasse
 1. Setze `ADMIN_PASSWORD` sicher in der Serverumgebung. Es muss mindestens 16 Zeichen lang sein.
 2. Öffne `/setup` und melde dich mit diesem Passwort an.
 3. Lade deine freigegebene Karte als PNG, JPG oder WebP hoch.
-4. Zoome mit Mausrad oder Zwei-Finger-Geste, verschiebe die Karte durch Ziehen und setze den Standort per Klick oder Tipp. Gib dem Ort einen Namen und lade das passende Foto hoch. Pro Bild sind bis zu 10 MB möglich.
+4. Zoome mit Mausrad oder Zwei-Finger-Geste, verschiebe die Karte durch Ziehen und setze den Standort per Klick oder Tipp. Der Kreis zeigt den Bereich für 5.000 Punkte. Gib dem Ort einen Namen und lade das passende Foto hoch. Über **Bearbeiten** kannst du später Namen, Position und optional das Foto ändern. Pro Bild sind bis zu 10 MB möglich.
 
-Beim Kartenimport erzeugt der Browser WebP-Ansichten in mehreren Auflösungen bis 4096 Pixel an der längsten Seite. Die Startseite und die Rundenkarte beginnen mit der kleinen Ansicht. Beim Hineinzoomen lädt die Karte passend zum sichtbaren Maßstab mehr Details. Für einen älteren Upload öffne `/setup` und wähle einmal **Vorhandene Karte optimieren**. Die App behält das Original und alle bereits gesetzten Standorte.
+Beim Kartenimport erzeugt der Browser eine kleine Vorschau und Kartenkacheln in mehreren Auflösungen bis 8192 Pixel. Während des Spiels und im Adminbereich lädt die Karte beim Zoomen und Verschieben nur die sichtbaren Kacheln der passenden Detailstufe. Für eine vorhandene Karte öffne einmal `/setup` und wähle **Kartenkacheln erstellen**. Original und Standortkoordinaten bleiben erhalten.
 
 Ein Kartentausch setzt eine leere Standortliste voraus. So werden gespeicherte Koordinaten nie auf eine andere Karte übertragen. Die Admin-Sitzung endet nach 30 Minuten Inaktivität oder spätestens nach acht Stunden. Der Login erlaubt fünf Versuche pro 15 Minuten und Anschluss-IP. Hinter einem Reverse Proxy zählt dessen IP für die Begrenzung der App.
 
@@ -31,7 +31,7 @@ Starte über **Lobby erstellen** und wähle anschließend deinen Spielmodus. Wä
 
 Der Host kann über die Spielerliste andere Spieler entfernen, auch während einer laufenden Partie. Entfernte Spieler werden zur Startseite zurückgeleitet. Solange die Lobby noch auf den Spielstart wartet, können sie mit dem Raumcode erneut beitreten.
 
-Eine Partie enthält bis zu fünf zufällig ausgewählte, unterschiedliche Orte aus der Standortliste. Zum Starten sind eine importierte Karte und mindestens ein Standort erforderlich. Pro Runde stehen 60 Sekunden zur Verfügung. Ein exakter Tipp ergibt 5.000 Punkte. In 2v2 werden die Punkte pro Team addiert. Gleichstände auf dem ersten Platz werden als Siege für alle Erstplatzierten gewertet.
+Eine Partie enthält bis zu fünf zufällig ausgewählte, unterschiedliche Orte aus der Standortliste. Zum Starten sind eine importierte Karte und mindestens ein Standort erforderlich. Pro Runde stehen 60 Sekunden zur Verfügung. Ein Tipp innerhalb des im Setup markierten Radius von 1 % der Kartenabmessungen ergibt 5.000 Punkte. In 2v2 werden die Punkte pro Team addiert. Gleichstände auf dem ersten Platz werden als Siege für alle Erstplatzierten gewertet.
 
 ## Betrieb auf eigener Domain
 

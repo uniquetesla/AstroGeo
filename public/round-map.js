@@ -24,7 +24,7 @@ export function mountRoundMap(viewport, onPoint, onDetail) {
     surface.style.width = width * scale + 'px';
     surface.style.height = height * scale + 'px';
     surface.style.transform = `translate(${x}px, ${y}px)`;
-    if (width && height) onDetail(Math.max(width, height) * scale);
+    if (width && height) onDetail({ x, y, width: width * scale, height: height * scale, viewportWidth, viewportHeight });
   }
   function resize() {
     if (!image.naturalWidth) return;
@@ -107,5 +107,13 @@ export function mountRoundMap(viewport, onPoint, onDetail) {
   observer.observe(viewport);
   image.addEventListener('load', resize);
   resize();
-  return { zoom: factor => zoomTo(factor, center()), destroy: () => observer.disconnect() };
+  return {
+    zoom: factor => zoomTo(factor, center()),
+    centerOn(point) {
+      x = viewportWidth / 2 - point.x * width * scale;
+      y = viewportHeight / 2 - point.y * height * scale;
+      draw();
+    },
+    destroy: () => observer.disconnect()
+  };
 }

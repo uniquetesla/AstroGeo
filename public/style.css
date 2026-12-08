@@ -261,3 +261,9 @@ input::file-selector-button { margin-right: 8px; padding: 6px 8px; color: #e0d5f
   .result-label { padding-inline: 4px; font-size: 10px; }
   footer > span { display: none; }
 }
+.map-tiles { position: absolute; inset: 0; overflow: hidden; isolation: isolate; pointer-events: none; }
+.map-tiles img { position: absolute; }
+.round-map-surface .marker { z-index: 2; }
+.score-radius { position: absolute; z-index: 1; transform: translate(-50%, -50%); border: 1px solid #dfcbff; border-radius: 50%; background: #ad97ff50; pointer-events: none; }
+.place-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+#cancel-edit[hidden] { display: none; }
