@@ -1,6 +1,6 @@
 # AstroGeo
 
-Multiplayer-Geografie-Spiel für GTA-RP-Communities. Importiere eine freigegebene GTA-5-Karte und eigene RP-Screenshots über den Adminbereich.
+Multiplayer-Geografie-Spiel mit eigener Spielkarte und eigenen Standortfotos. Karte und Fotos lassen sich im Adminbereich importieren.
 
 ## Lokal starten
 

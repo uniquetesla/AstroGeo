@@ -36,6 +36,7 @@ const fullScoreRadius = .01;
 const tileLevels = map => map ? db.prepare('SELECT size FROM map_tiles WHERE image_id=? GROUP BY size HAVING COUNT(*)=(size/512)*(size/512) ORDER BY size').all(map.slice(7)).map(row => row.size) : [];
 const tilesReady = map => Boolean(map && db.prepare('SELECT 1 FROM config WHERE key=?').get('tiles:' + map.slice(7)));
 const locations = () => db.prepare('SELECT * FROM locations').all();
+const lobbyPhotoSelection = db.prepare('SELECT DISTINCT image FROM locations ORDER BY RANDOM() LIMIT 3');
 const rooms = new Map();
 const limits = { '1v1': [2, 2], '2v2': [4, 4], free4all: [1, 20] };
 const roundTimes = [30, 60, 90, 120];
@@ -88,6 +89,7 @@ function state(room, player) {
   const location = room.rounds?.[room.round];
   return { code: room.code, mode: room.mode, phase: room.phase, host: room.host === player.id,
     map: location ? roundMedia(room, 'map') : null, mapSizes: location ? mapSizes(room.map) : [], tileLevels: location ? tileLevels(room.map) : [], round: room.round + 1, total: room.rounds?.length || 0,
+    lobbyPhotos: room.phase === 'lobby' ? room.lobbyPhotos.map((_, i) => '/lobby-image/' + room.code + '/' + i) : undefined,
     serverNow: Date.now(), startsAt: room.startsAt, deadline: room.deadline, me: player.id, submitted: !!player.guess,
     settings: { roundCount: room.roundCount, roundTime: room.roundTime, availableRounds: room.phase === 'lobby' ? availableRounds() : undefined },
     players: room.players.map(({ id, name, score, team, guess, roundScore }) => ({
@@ -284,6 +286,7 @@ async function api(req, res, path) {
     do { code = Array.from({ length: 4 }, () => alphabet[randomInt(alphabet.length)]).join(''); } while (rooms.has(code));
     room = {
       id: token(), code, mode: body.mode, phase: 'lobby', players: [], kicked: new Set(),
+      lobbyPhotos: lobbyPhotoSelection.all().map(row => row.image),
       round: 0, roundCount: Math.max(1, Math.min(5, availableRounds())), roundTime: 60, updated: Date.now()
     };
     rooms.set(code, room);
@@ -327,7 +330,12 @@ async function api(req, res, path) {
     if (!map || !pool.length) throw fail(409, 'Für eine Partie muss der Admin eine Karte und mindestens einen Standort hinterlegen.');
     if (pool.length < room.roundCount) throw fail(409, 'Es gibt inzwischen weniger Standorte. Passe die Rundenzahl in den Lobby-Einstellungen an.');
     room.map = map;
-    room.rounds = Array.from({ length: room.roundCount }, () => pool.splice(randomInt(pool.length), 1)[0]);
+    const unseen = pool.filter(place => !room.lobbyPhotos.includes(place.image));
+    const previews = pool.filter(place => room.lobbyPhotos.includes(place.image));
+    room.rounds = Array.from({ length: room.roundCount }, () => {
+      const candidates = unseen.length ? unseen : previews;
+      return candidates.splice(randomInt(candidates.length), 1)[0];
+    });
     begin(room);
   } else if (path === '/api/room/ready') {
     if (body.round !== room.round + 1 || !['preparing', 'countdown', 'playing'].includes(room.phase)) throw fail(409, 'Diese Runde ist nicht mehr aktuell.');
@@ -366,7 +374,7 @@ async function api(req, res, path) {
   return send(res, 200, state(room, player));
 }
 
-const files = { '/': ['index.html', 'text/html'], '/setup': ['index.html', 'text/html'], '/statistiken': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/round-map.js': ['round-map.js', 'text/javascript'], '/sound.js': ['sound.js', 'text/javascript'], '/map-images.js': ['map-images.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/scene.webp': ['scene.webp', 'image/webp'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'] };
+const files = { '/': ['index.html', 'text/html'], '/setup': ['index.html', 'text/html'], '/statistiken': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/round-map.js': ['round-map.js', 'text/javascript'], '/sound.js': ['sound.js', 'text/javascript'], '/map-images.js': ['map-images.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'] };
 function sendImage(req, res, url, size, tile) {
   const match = /^\/media\/([a-f0-9]{48})$/.exec(url || '');
   const coordinates = tile && /^(1024|2048|4096|8192),(\d{1,2}),(\d{1,2})$/.exec(tile);
@@ -406,6 +414,15 @@ const server = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_00
       if (!isAdmin(req)) throw fail(404, 'Bild fehlt.');
       limit(req, res, tile === null ? 'admin-media' : 'admin-tiles', tile === null ? 180 : 800, 60_000);
       return sendImage(req, res, path, size, tile);
+    }
+    if (path.startsWith('/lobby-image/')) {
+      res.setHeader('Cache-Control', 'no-store');
+      const route = /^\/lobby-image\/([A-Z0-9]{4})\/([0-2])$/.exec(path);
+      const room = route && rooms.get(route[1]);
+      const session = req.headers.authorization?.match(/^Bearer ([a-f0-9]{48})$/)?.[1];
+      if (!member(room, session) || room.phase !== 'lobby') throw fail(404, 'Bild fehlt.');
+      limit(req, res, 'lobby-media', 40, 60_000, session);
+      return sendImage(req, res, room.lobbyPhotos[Number(route[2])]);
     }
     if (path.startsWith('/round-image/')) {
       res.setHeader('Cache-Control', 'no-store');
