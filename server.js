@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomInt } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { createRoundPicker } from './photo-rotation.js';
 import { checkMutation, fail, isAdmin, isToken, limit, login, logout, privateDatabasePath, secureCookies, token } from './security.js';
 
 process.umask(0o077);
@@ -28,6 +29,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS results (match TEXT, player TEXT, name TEXT, mode TEXT,
     score INTEGER, won INTEGER, played TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (match, player));
 `);
+const pickRounds = createRoundPicker(db);
 const getMap = () => db.prepare("SELECT value FROM config WHERE key='map'").get()?.value || null;
 const mapLevels = [512, 1024, 2048, 4096];
 const mapSizes = url => url ? db.prepare('SELECT size FROM map_variants WHERE image_id=? ORDER BY size').all(url.slice(7)).map(row => row.size) : [];
@@ -329,13 +331,8 @@ async function api(req, res, path) {
     const map = getMap();
     if (!map || !pool.length) throw fail(409, 'Für eine Partie muss der Admin eine Karte und mindestens einen Standort hinterlegen.');
     if (pool.length < room.roundCount) throw fail(409, 'Es gibt inzwischen weniger Standorte. Passe die Rundenzahl in den Lobby-Einstellungen an.');
+    room.rounds = pickRounds(pool, room.roundCount, room.lobbyPhotos);
     room.map = map;
-    const unseen = pool.filter(place => !room.lobbyPhotos.includes(place.image));
-    const previews = pool.filter(place => room.lobbyPhotos.includes(place.image));
-    room.rounds = Array.from({ length: room.roundCount }, () => {
-      const candidates = unseen.length ? unseen : previews;
-      return candidates.splice(randomInt(candidates.length), 1)[0];
-    });
     begin(room);
   } else if (path === '/api/room/ready') {
     if (body.round !== room.round + 1 || !['preparing', 'countdown', 'playing'].includes(room.phase)) throw fail(409, 'Diese Runde ist nicht mehr aktuell.');
