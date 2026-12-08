@@ -34,6 +34,7 @@ let room;
 let guess;
 let homeMapSource;
 let homeMap;
+let lobbyGallery;
 let actionPending = false;
 let generation = 0;
 let stored;
@@ -129,6 +130,9 @@ function mountHomeMap() {
 function home() {
   document.querySelector('#room-settings-dialog')?.close();
   clearRound();
+  clearLobbyGallery();
+  pagerObserver.disconnect();
+  listPages.clear();
   homeMap?.destroy();
   homeMap = null;
   app.classList.add('home-page');
@@ -137,7 +141,7 @@ function home() {
       <div class="landing-map" aria-hidden="true"><div class="round-map-surface"><img id="home-map" alt=""><div class="map-tiles"></div></div></div>
       <div class="landing-content">
         <div class="landing-intro">
-          <div class="eyebrow">${svg('crosshair')} GTA RP · GEO CHALLENGE</div>
+          <div class="eyebrow">${svg('crosshair')} GEO CHALLENGE</div>
           <h1 id="landing-title">Wo bist du in <em>Los Santos?</em></h1>
           <p>Erkenne den Ort, setze deinen Pin und zeig deiner Crew, wer die Karte am besten kennt.</p>
         </div>
@@ -215,12 +219,60 @@ async function enter(action, data) {
   finally { actionPending = false; }
 }
 const teamTotals = players => [1, 2].map(team => players.filter(p => p.team === team).reduce((sum, p) => sum + p.score, 0));
+const listPages = new Map();
+const pagerCallbacks = new WeakMap();
+const pagerObserver = new ResizeObserver(entries => {
+  for (const { target } of entries) pagerCallbacks.get(target)?.();
+});
+function paged(key, list, label) {
+  return `<div class="paged-list" data-pager="${key}">
+    <div class="page-window">${list}</div>
+    <div class="pager" role="group" aria-label="${label}">
+      <button class="secondary" type="button" data-page-step="-1" aria-label="Vorherige Seite">‹</button>
+      <span data-page-status aria-live="polite"></span>
+      <button class="secondary" type="button" data-page-step="1" aria-label="Nächste Seite">›</button>
+    </div>
+  </div>`;
+}
+function connectPagers() {
+  pagerObserver.disconnect();
+  app.querySelectorAll('[data-pager]').forEach(pager => {
+    const key = pager.dataset.pager;
+    const window = pager.querySelector('.page-window');
+    const rows = [...pager.querySelector('[data-page-rows]').children];
+    const [previous, next] = pager.querySelectorAll('[data-page-step]');
+    const status = pager.querySelector('[data-page-status]');
+    const header = window.querySelector('thead');
+    pager.classList.toggle('single-item', rows.length < 2);
+    let index = listPages.get(key) || 0;
+    function draw() {
+      if (!window.clientHeight) return;
+      const rowHeight = parseFloat(getComputedStyle(window).getPropertyValue('--page-row'));
+      const count = Math.max(1, Math.floor((window.clientHeight - (header?.offsetHeight || 0)) / rowHeight));
+      const total = Math.max(1, Math.ceil(rows.length / count));
+      index = Math.min(index, total - 1);
+      listPages.set(key, index);
+      rows.forEach((row, i) => { row.hidden = i < index * count || i >= (index + 1) * count; });
+      previous.disabled = index === 0;
+      next.disabled = index === total - 1;
+      const label = (index + 1) + ' / ' + total;
+      if (status.textContent !== label) status.textContent = label;
+      pager.querySelector('.pager').classList.toggle('single-page', total === 1);
+    }
+    previous.onclick = () => { index--; draw(); };
+    next.onclick = () => { index++; draw(); };
+    pagerCallbacks.set(window, draw);
+    pagerObserver.observe(window);
+    draw();
+  });
+}
+
 function playerList() {
   const canKick = room.host && room.phase !== 'finished';
-  return `<ul class="players">${[...room.players].sort((a, b) => b.score - a.score).map(p => `
+  return paged(room.code + '-players', `<ul class="players" data-page-rows>${[...room.players].sort((a, b) => b.score - a.score).map(p => `
     <li><span><strong>${safe(p.name)}</strong><small>${p.id === room.me ? 'Du' : ''}${p.team ? (p.id === room.me ? ' · ' : '') + 'Team ' + p.team : ''}${room.phase === 'playing' && p.submitted ? ' · Tipp abgegeben' : ''}</small></span>
     <div class="player-actions"><span>${number(p.score)} Pkt.</span>
-      ${canKick && p.id !== room.me ? `<button type="button" class="icon-button kick-player" data-kick="${p.id}" aria-label="${safe(p.name)} entfernen" title="Spieler entfernen">${svg('close')}</button>` : ''}</div></li>`).join('')}</ul>`;
+      ${canKick && p.id !== room.me ? `<button type="button" class="icon-button kick-player" data-kick="${p.id}" aria-label="${safe(p.name)} entfernen" title="Spieler entfernen">${svg('close')}</button>` : ''}</div></li>`).join('')}</ul>`, 'Spielerliste');
 }
 
 function clearRound() {
@@ -231,7 +283,59 @@ function clearRound() {
   }
   roundMap?.destroy();
   roundMap = null;
-  document.body.classList.remove('in-round', 'round-starting');
+  document.body.classList.remove('in-round', 'round-starting', 'guess-locked', 'round-urgent');
+}
+
+function clearLobbyGallery() {
+  if (!lobbyGallery) return;
+  lobbyGallery.controller.abort();
+  for (const url of lobbyGallery.urls.values()) URL.revokeObjectURL(url);
+  lobbyGallery = null;
+}
+
+function mountLobbyGallery() {
+  if (!room.lobbyPhotos.length) return;
+  if (lobbyGallery?.code !== room.code) {
+    clearLobbyGallery();
+    lobbyGallery = { code: room.code, controller: new AbortController(), urls: new Map(), pending: new Map(), index: 0 };
+  }
+  const gallery = lobbyGallery;
+  const image = app.querySelector('.invite-photo');
+  const next = app.querySelector('#next-lobby-photo');
+  async function fetchPhoto(path) {
+    const response = await fetch(path, {
+      headers: { Authorization: 'Bearer ' + stored.player },
+      signal: gallery.controller.signal
+    });
+    if (!response.ok) throw new Error('Das Standortfoto konnte nicht geladen werden.');
+    const blob = await response.blob();
+    if (gallery.controller.signal.aborted) return;
+    const url = URL.createObjectURL(blob);
+    gallery.urls.set(path, url);
+    return url;
+  }
+  async function showPhoto() {
+    const index = gallery.index;
+    const path = room.lobbyPhotos[index];
+    if (next) next.disabled = true;
+    try {
+      let url = gallery.urls.get(path);
+      if (!url) {
+        if (!gallery.pending.has(path)) gallery.pending.set(path, fetchPhoto(path).finally(() => gallery.pending.delete(path)));
+        url = await gallery.pending.get(path);
+      }
+      if (url && gallery.index === index && image.isConnected) image.src = url;
+    } catch (error) {
+      if (image.isConnected && !gallery.controller.signal.aborted) errorAt('#error', error);
+    } finally {
+      if (next) next.disabled = false;
+    }
+  }
+  if (next) next.onclick = () => {
+    gallery.index = (gallery.index + 1) % room.lobbyPhotos.length;
+    showPhoto();
+  };
+  showPhoto();
 }
 
 function renderRoom() {
@@ -241,29 +345,37 @@ function renderRoom() {
   if (room.phase !== 'lobby' || !room.host) document.querySelector('#room-settings-dialog')?.close();
   clearRound();
   if (room.phase !== 'lobby') {
+    clearLobbyGallery();
     renderRound();
     return;
   }
   const { code, mode, players, settings } = room;
   const capacity = { '1v1': 2, '2v2': 4, free4all: 20 }[mode];
   app.innerHTML = `
-    <section class="intro room-intro"><div class="eyebrow">${svg('users')} ${safe(modes[mode][0])}</div>
-    <h1>Deine <em>Lobby</em></h1><p>Teile den Raumcode mit deinen Mitspielern.</p></section>
-    <div class="dashboard">
-      <section class="panel invite"><span class="eyebrow">RAUMCODE</span><strong>${code}</strong><button class="secondary" id="copy">Code kopieren</button><img src="/scene.webp" alt=""></section>
-      <aside class="panel lobby-panel">
-        <div class="lobby-title"><div class="square">${svg('users')}</div><div><h2>Spieler</h2><p>${players.length} / ${capacity} Plätze belegt</p></div></div>
+    <div class="dashboard lobby-dashboard">
+      <section class="panel invite"><span class="eyebrow">RAUMCODE</span><strong>${code}</strong>
+        <div class="invite-actions"><button class="secondary" id="copy">Code kopieren</button>
+          ${room.lobbyPhotos.length > 1 ? `<button class="icon-button" id="next-lobby-photo" type="button" aria-label="Nächstes Standortfoto" title="Nächstes Standortfoto">${svg('arrow')}</button>` : ''}
+        </div>
+        ${room.lobbyPhotos.length ? '<img class="invite-photo" alt="">' : ''}
+      </section>
+      <aside class="panel lobby-panel lobby-players">
+        <div class="lobby-title"><div><h1>Deine <em>Lobby</em></h1><p>${safe(modes[mode][0])} · ${players.length} / ${capacity} Plätze belegt</p></div></div>
         ${playerList()}
         <dl class="room-settings-summary">
           <div><dt>Rundenzahl</dt><dd>${settings.roundCount}</dd></div>
           <div><dt>Zeit pro Runde</dt><dd>${settings.roundTime} s</dd></div>
         </dl>
-        ${room.host ? `<button class="secondary wide" id="open-room-settings" type="button">Lobby-Einstellungen</button><button class="primary wide" data-action="start">Partie starten ${svg('arrow')}</button>` : '<p class="subtle">Warte auf den Host.</p>'}
-        <button class="secondary wide" data-action="leave">Lobby verlassen</button>
+        <div class="lobby-actions">
+          ${room.host ? `<button class="secondary" id="open-room-settings" type="button">Lobby-Einstellungen</button><button class="primary" data-action="start">Partie starten ${svg('arrow')}</button>` : '<span class="subtle">Warte auf den Host.</span>'}
+          <button class="secondary" data-action="leave">Lobby verlassen</button>
+        </div>
         <p class="error" id="error" role="status"></p>
       </aside>
     </div>`;
   bindRoomActions();
+  connectPagers();
+  mountLobbyGallery();
   const settingsButton = app.querySelector('#open-room-settings');
   if (settingsButton) settingsButton.onclick = openRoomSettings;
   const copy = app.querySelector('#copy');
@@ -328,7 +440,7 @@ function outcome() {
   const highest = Math.max(...room.players.map(p => p.score));
   const winners = room.players.filter(p => p.score === highest);
   const won = winners.includes(me);
-  if (winners.length > 1) return { title: 'Geteilter erster Platz', description: winners.map(p => p.name).join(' · ') };
+  if (winners.length > 1) return { title: 'Geteilter erster Platz', description: winners.length + ' Spieler teilen sich Platz 1 mit jeweils ' + number(highest) + ' Punkten.' };
   return { won, title: won ? (room.players.length === 1 ? 'Runde geschafft!' : 'Du gewinnst!') : 'Partie beendet', description: won ? number(me.score) + ' Punkte' : winners[0].name + ' gewinnt mit ' + number(highest) + ' Punkten.' };
 }
 function confetti() {
@@ -355,9 +467,12 @@ function bindKickButtons() {
 function otherMarkers() {
   return room.players.filter(p => p.id !== room.me && p.guess).map(p => markerAt(p.guess, 'other-marker', p.name)).join('');
 }
-function updateRoundPanel() {
-  app.querySelector('#round-roster').innerHTML = playerList();
-  bindKickButtons();
+function updateRoundPanel(rosterChanged) {
+  if (rosterChanged) {
+    app.querySelector('#round-roster').innerHTML = playerList();
+    bindKickButtons();
+    connectPagers();
+  }
   const markers = app.querySelector('#other-markers');
   if (markers) markers.innerHTML = otherMarkers();
   const submit = app.querySelector('#guess');
@@ -400,27 +515,37 @@ function renderRound() {
         <strong id="countdown" role="status"></strong>
       </section>
     </section>` : `
-    <section class="round-stage results-stage" aria-label="Rundenauswertung">
+    <section class="round-stage results-stage" data-result-view="points" aria-label="Rundenauswertung">
+      <div class="result-switch view-switch" role="group" aria-label="Ansicht der Auswertung">
+        <button class="secondary" type="button" data-result="points" aria-pressed="true">Punkte</button>
+        <button class="secondary" type="button" data-result="map" aria-pressed="false">Karte</button>
+      </div>
       <div class="results-layout">
         <section class="round-result panel ${result?.won ? 'is-victory' : ''}">
-          <div class="square">${svg(finished ? 'trophy' : 'pin')}</div>
           <p class="eyebrow">${finished ? 'Endergebnis' : `Runde ${room.round} / ${room.total} abgeschlossen`}</p>
           <h1>${safe(result?.title || location.name)}</h1>
           <p>${safe(result?.description || 'Der grüne Pin zeigt den gesuchten Ort.')}</p>
           ${finished ? `<p class="result-location">Letzter Standort: ${safe(location.name)}</p>` : ''}
-          <div id="round-roster">
-            <ol class="players result-players">${[...players].sort((a, b) => b.score - a.score).map(p => `<li>
+          ${paged(room.code + '-results-' + room.round, `<ol class="players result-players" data-page-rows>${[...players].sort((a, b) => b.score - a.score).map(p => `<li>
               <span><strong>${safe(p.name)}</strong><small>${p.id === me ? 'Du · ' : ''}${number(p.roundScore)} in dieser Runde</small></span><span>${number(p.score)} Pkt.</span>
-            </li>`).join('')}</ol>
-          </div>
-          ${finished ? '<button class="primary" data-action="leave">Zur Startseite</button>' : room.host ? '<button class="primary" data-action="next">Nächste Runde ' + svg('arrow') + '</button>' : '<p class="subtle">Warte auf den Host.</p>'}
-          ${finished ? '' : '<button class="secondary" data-action="leave">Lobby verlassen</button>'}
+            </li>`).join('')}</ol>`, 'Rundenergebnisse')}
         </section>
         ${mapPanel}
+      </div>
+      <div class="result-actions">
+        ${finished ? '<button class="primary" data-action="leave">Zur Startseite</button>' : room.host ? '<button class="primary" data-action="next">Nächste Runde ' + svg('arrow') + '</button>' : '<span class="subtle">Warte auf den Host.</span>'}
+        ${finished ? '' : '<button class="secondary" data-action="leave">Lobby verlassen</button>'}
       </div>
       ${result?.won ? confetti() : ''}
     </section>`;
   bindRoomActions();
+  connectPagers();
+  const results = app.querySelector('.results-stage');
+  results?.querySelectorAll('[data-result]').forEach(button => button.onclick = () => {
+    results.dataset.resultView = button.dataset.result;
+    results.querySelectorAll('[data-result]').forEach(item => item.setAttribute('aria-pressed', item === button));
+    connectPagers();
+  });
   const images = live ? { controller: new AbortController(), urls: [], loaded: 0, readySent: false } : null;
   roundImages = images;
   if (live) loadRoundImage(app.querySelector('.round-photo'), location.image, images);
@@ -505,24 +630,27 @@ function updateTimer() {
   const seconds = room.deadline ? Math.max(0, Math.ceil((room.deadline - now) / 1000)) : null;
   const label = seconds === null ? '' : seconds + ' s';
   if (timer.textContent !== label) timer.textContent = label;
-  timer.classList.toggle('urgent', seconds !== null && seconds <= 5);
+  const urgent = !waiting && seconds > 0 && seconds <= 5;
+  timer.classList.toggle('urgent', urgent);
+  document.body.classList.toggle('guess-locked', !waiting && room.submitted);
+  document.body.classList.toggle('round-urgent', urgent);
   if (!waiting && seconds !== lastSecond && seconds > 0 && seconds <= 5 && !room.submitted) playSound('tick');
   lastSecond = seconds;
 }
 function applyRoom(next) {
   const previous = room;
   const sameStage = previous && next.phase === previous.phase && next.round === previous.round;
-  if (sameStage && next.host === previous.host && next.mode === previous.mode &&
+  const rosterChanged = !previous || next.host !== previous.host || JSON.stringify(next.players) !== JSON.stringify(previous.players);
+  if (sameStage && !rosterChanged && next.mode === previous.mode &&
       next.startsAt === previous.startsAt && next.deadline === previous.deadline &&
-      JSON.stringify(next.settings) === JSON.stringify(previous.settings) &&
-      JSON.stringify(next.players) === JSON.stringify(previous.players)) return;
+      JSON.stringify(next.settings) === JSON.stringify(previous.settings)) return;
   const keepRound = previous && next.round === previous.round && livePhase(next.phase) && livePhase(previous.phase);
   if (!previous || next.round !== previous.round || (previous.phase === 'lobby' && livePhase(next.phase))) {
     guess = null;
     lastSecond = null;
   }
   room = next;
-  if (keepRound) updateRoundPanel();
+  if (keepRound) updateRoundPanel(rosterChanged);
   else renderRoom();
   if (!sameStage && previous) {
     if (next.phase === 'finished') playSound(outcome().won ? 'victory' : 'reveal');
@@ -581,6 +709,7 @@ function fileData(file) {
     reader.readAsDataURL(file);
   });
 }
+let adminPane = 'editor';
 async function admin() {
   let content;
   try { content = await api('admin/content'); } catch (error) {
@@ -588,7 +717,7 @@ async function admin() {
   }
   adminMap?.destroy();
   adminMap = null;
-  app.innerHTML = `<section class="intro page-intro"><div><div class="eyebrow">${svg('lock')} ADMINBEREICH</div><h1>AstroGeo <em>Setup</em></h1></div>
+  app.innerHTML = `<section class="intro page-intro compact-intro"><h1>AstroGeo <em>Setup</em></h1>
     ${content ? '<button id="logout" type="button" class="secondary">Abmelden</button>' : ''}</section>`;
   if (!content) {
     app.insertAdjacentHTML('beforeend', `<form class="panel lobby-panel login" id="login"><h2>Admin-Login</h2><label for="password">Passwort</label><input id="password" type="password" autocomplete="current-password" required><button class="primary wide">Anmelden ${svg('arrow')}</button><p class="error" id="error" role="status"></p></form>`);
@@ -602,41 +731,60 @@ async function admin() {
   let selectedPoint;
   let editing;
   const accept = 'accept="image/png,image/jpeg,image/webp"';
-  app.insertAdjacentHTML('beforeend', `<div class="dashboard admin-dashboard">
-    <div class="left-column">
-      <section class="panel map-panel">
-        <div class="panel-head"><h2>${svg('map')} Standort markieren</h2></div>
-        ${content.map ? interactiveMap('admin-map', '<div id="admin-marker"></div>') : '<div class="map-empty">Lade zuerst eine Spielkarte hoch.</div>'}
-        ${content.map ? '<p class="map-tip" id="coordinates" aria-live="polite">Ziehe zum Verschieben, zoome und tippe auf den Standort.</p>' : ''}
-      </section>
-      <section class="panel lobby-panel"><h2>Gespeicherte Orte</h2>
-        <ul class="players">${content.locations.map(place => `<li><span><strong>${safe(place.name)}</strong><small>${(place.x * 100).toFixed(1)} % / ${(place.y * 100).toFixed(1)} %</small></span><div class="place-actions"><button class="secondary" data-edit="${safe(place.id)}">Bearbeiten</button><button class="secondary" data-delete="${safe(place.id)}">Löschen</button></div></li>`).join('') || '<li>Keine Orte gespeichert.</li>'}</ul>
-      </section>
+  app.insertAdjacentHTML('beforeend', `
+    <div class="view-switch admin-switch" role="group" aria-label="Adminbereich">
+      ${[['editor', 'Standort'], ['places', 'Ortsliste'], ['map', 'Kartenimport'], ['stats', 'Statistiken']].map(([key, title]) =>
+        `<button class="secondary" type="button" data-admin-view="${key}" aria-pressed="${adminPane === key}">${title}</button>`).join('')}
     </div>
-    <aside class="right-column">
-      <form class="panel lobby-panel" id="place">
-        <h2 id="place-heading">Neuer Standort</h2>
-        <label for="place-name">Name</label><input id="place-name" maxlength="80" required>
-        <label for="photo">Standortfoto</label><input id="photo" type="file" ${accept} required>
-        <p id="photo-hint" class="subtle" hidden>Ohne neue Datei bleibt das bisherige Foto gespeichert.</p>
-        <button id="save-place" class="primary wide" disabled>Ort speichern</button>
-        <button id="cancel-edit" class="secondary wide" type="button" hidden>Bearbeitung abbrechen</button>
-      </form>
-      <form class="panel lobby-panel" id="replace-map">
+    <div class="admin-dashboard">
+      <div class="admin-editor" data-admin-pane="editor">
+        <section class="panel map-panel">
+          <div class="panel-head"><h2>${svg('map')} Standort markieren</h2></div>
+          ${content.map ? interactiveMap('admin-map', '<div id="admin-marker"></div>') : '<div class="map-empty">Lade zuerst eine Spielkarte hoch.</div>'}
+          ${content.map ? '<p class="map-tip" id="coordinates" aria-live="polite">Ziehe zum Verschieben, zoome und tippe auf den Standort.</p>' : ''}
+        </section>
+        <form class="panel lobby-panel" id="place">
+          <h2 id="place-heading">Neuer Standort</h2>
+          <div class="place-fields">
+            <div><label for="place-name">Name</label><input id="place-name" maxlength="80" required></div>
+            <div><label for="photo">Standortfoto</label><input id="photo" type="file" ${accept} required></div>
+          </div>
+          <p id="photo-hint" class="subtle" hidden>Ohne Upload bleibt das bisherige Foto.</p>
+          <div class="place-actions">
+            <button id="save-place" class="primary" disabled>Ort speichern</button>
+            <button id="cancel-edit" class="secondary" type="button" hidden>Abbrechen</button>
+          </div>
+        </form>
+      </div>
+      <section class="panel lobby-panel admin-places" data-admin-pane="places" hidden>
+        <h2>Gespeicherte Orte <span class="location-total">(${number(content.locations.length)})</span></h2>
+        ${paged('places', `<ul class="players" data-page-rows>${content.locations.map(place => `<li><span><strong title="${safe(place.name)}">${safe(place.name)}</strong><small>${(place.x * 100).toFixed(1)} % / ${(place.y * 100).toFixed(1)} %</small></span><div class="place-actions"><button class="secondary" data-edit="${safe(place.id)}">Bearbeiten</button><button class="secondary" data-delete="${safe(place.id)}">Löschen</button></div></li>`).join('') || '<li>Keine Orte gespeichert.</li>'}</ul>`, 'Gespeicherte Orte')}
+      </section>
+      <form class="panel lobby-panel" id="replace-map" data-admin-pane="map" hidden>
         <h2>Spielkarte importieren</h2>
         <label for="map-file">Kartendatei</label><input id="map-file" type="file" ${accept} required>
-        <button class="secondary wide">Karte speichern</button>
-        ${content.map && !content.tilesReady ? '<button id="optimize-map" type="button" class="secondary wide">Kartenkacheln erstellen</button>' : ''}
+        <div class="place-actions">
+          <button class="secondary">Karte speichern</button>
+          ${content.map && !content.tilesReady ? '<button id="optimize-map" type="button" class="secondary">Kartenkacheln erstellen</button>' : ''}
+        </div>
       </form>
-      <section class="panel lobby-panel">
+      <section class="panel lobby-panel" data-admin-pane="stats" hidden>
         <h2>Statistiken</h2>
         <p class="subtle">Löscht die gespeicherten Ergebnisse abgeschlossener Partien.</p>
         <button id="reset-stats" class="secondary danger wide" type="button">Statistiken zurücksetzen</button>
         <p class="subtle" id="reset-status" role="status" hidden></p>
       </section>
-    </aside>
-    <p class="error admin-error" id="error" role="status"></p>
-  </div>`);
+    </div>
+    <p class="error admin-error" id="error" role="status"></p>`);
+  function showAdminPane(key) {
+    adminPane = key;
+    app.querySelectorAll('[data-admin-pane]').forEach(pane => { pane.hidden = pane.dataset.adminPane !== key; });
+    app.querySelectorAll('[data-admin-view]').forEach(button => button.setAttribute('aria-pressed', button.dataset.adminView === key));
+    errorAt('#error');
+    connectPagers();
+  }
+  app.querySelectorAll('[data-admin-view]').forEach(button => button.onclick = () => showAdminPane(button.dataset.adminView));
+  showAdminPane(adminPane);
   function selectPoint(point) {
     selectedPoint = point;
     const radius = content.fullScoreRadius * 200;
@@ -658,8 +806,9 @@ async function admin() {
     form.querySelector('#cancel-edit').hidden = !place;
     form.querySelector('#save-place').textContent = place ? 'Änderungen speichern' : 'Ort speichern';
     if (place) {
+      showAdminPane('editor');
       selectPoint({ x: place.x, y: place.y });
-      adminMap.centerOn(place);
+      requestAnimationFrame(() => adminMap?.centerOn(place));
       form.querySelector('#place-name').focus();
     } else {
       selectedPoint = null;
@@ -675,7 +824,11 @@ async function admin() {
   const change = async (endpoint, payload) => {
     if (actionPending) return;
     actionPending = true;
-    try { await api('admin/' + endpoint, await payload()); await admin(); }
+    try {
+      await api('admin/' + endpoint, await payload());
+      if (endpoint.startsWith('location')) adminPane = 'places';
+      await admin();
+    }
     catch (error) { errorAt('#error', error); }
     finally { actionPending = false; }
   };
@@ -762,15 +915,16 @@ async function admin() {
 
 async function stats() {
   const { totals, leaders } = await api('stats');
-  app.innerHTML = `<section class="intro page-intro"><div><div class="eyebrow">${svg('chart')} COMMUNITY</div><h1>Spieler<em>statistiken</em></h1><p>Ergebnisse aus abgeschlossenen Partien.</p></div></section>
+  app.innerHTML = `<section class="intro page-intro compact-intro"><h1>Spieler<em>statistiken</em></h1></section>
     <div class="stat-grid">${[['Partien', totals.games, 'gamepad'], ['Spielteilnahmen', totals.entries, 'users'], ['Punkterekord', totals.record, 'trophy']].map(([label, amount, icon]) => `<div class="panel stat"><div class="square">${svg(icon)}</div><div><span>${label}</span><strong>${number(amount)}</strong></div></div>`).join('')}</div>
     <section class="panel leaderboard">
       <div class="panel-head"><h2>${svg('trophy')} Bestenliste</h2></div>
-      ${leaders.length ? `<table>
+      ${leaders.length ? paged('leaderboard', `<table>
         <thead><tr><th scope="col">Platz</th><th scope="col">Spieler</th><th scope="col">Modus</th><th scope="col">Punkte</th><th scope="col">Ergebnis</th></tr></thead>
-        <tbody>${leaders.map((row, i) => `<tr><td class="rank">${i + 1}</td><th scope="row">${safe(row.name)}</th><td>${safe(modes[row.mode]?.[0] || row.mode)}</td><td class="score">${number(row.score)}</td><td><span class="result-label ${row.won ? 'win' : ''}">${row.won ? 'Sieg' : 'Teilnahme'}</span></td></tr>`).join('')}</tbody>
-      </table>` : `<div class="leaderboard-empty">${svg('trophy')}<p>Hier erscheinen die Ergebnisse nach der ersten abgeschlossenen Partie.</p><a class="primary" href="/">Jetzt spielen ${svg('arrow')}</a></div>`}
+        <tbody data-page-rows>${leaders.map((row, i) => `<tr><td class="rank">${i + 1}</td><th scope="row">${safe(row.name)}</th><td>${safe(modes[row.mode]?.[0] || row.mode)}</td><td class="score">${number(row.score)}</td><td><span class="result-label ${row.won ? 'win' : ''}">${row.won ? 'Sieg' : 'Teilnahme'}</span></td></tr>`).join('')}</tbody>
+      </table>`, 'Bestenliste') : `<div class="leaderboard-empty">${svg('trophy')}<p>Hier erscheinen die Ergebnisse nach der ersten abgeschlossenen Partie.</p><a class="primary" href="/">Jetzt spielen ${svg('arrow')}</a></div>`}
     </section>`;
+  connectPagers();
 }
 
 try {
