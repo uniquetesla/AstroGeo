@@ -32,12 +32,13 @@ let selected = '1v1';
 let room;
 let guess;
 let zoom = 1;
-let mapSource = '/map.webp';
+let mapSource = null;
 let scroll = [0, 0];
 let actionPending = false;
 let generation = 0;
 let stored;
 let roundMap;
+let roundImages;
 let mapExpanded = false;
 let lastSecond;
 const soundButton = document.querySelector('#sound-toggle');
@@ -65,7 +66,7 @@ const errorAt = (target, error) => {
   const node = document.querySelector(target);
   if (node) node.textContent = error?.message || '';
 };
-const map = (source, marker, answer, others = []) => `
+const map = (source, marker, answer, others = []) => source ? `
   <div class="map-frame">
     <div class="map-scroll">
       <div class="map-image" style="width:${zoom * 100}%">
@@ -76,7 +77,7 @@ const map = (source, marker, answer, others = []) => `
       </div>
     </div>
     <div class="map-controls"><button type="button" data-zoom="in" aria-label="Karte vergrößern">${svg('plus')}</button><button type="button" data-zoom="out" aria-label="Karte verkleinern">${svg('minus')}</button></div>
-  </div>`;
+  </div>` : '<p class="map-tip">Noch keine Spielkarte hinterlegt.</p>';
 const markerAt = (p, cls, label = '') => '<span title="' + safe(label) + '" class="marker ' + cls + '" style="left:' + p.x * 100 + '%;top:' + p.y * 100 + '%">' + svg('pin') + '</span>';
 
 function mapEvents(onPoint, fit = false) {
@@ -115,7 +116,7 @@ function home() {
   clearRound();
   app.innerHTML = `
     <section class="landing panel">
-      <div class="landing-map"><img id="home-map" src="${safe(mapSource)}" alt="Karte des AstroGeo-Spielgebiets"></div>
+      <div class="landing-map"><img id="home-map" ${mapSource ? 'src="' + safe(mapSource) + '"' : 'hidden'} alt="Karte des AstroGeo-Spielgebiets"></div>
       <div class="landing-content">
         <div class="eyebrow">${svg('crosshair')} GTA RP · GEO CHALLENGE</div>
         <h1>Wo bist du in <em>Los Santos?</em></h1>
@@ -197,6 +198,11 @@ function playerList() {
 }
 
 function clearRound() {
+  if (roundImages) {
+    roundImages.controller.abort();
+    roundImages.urls.forEach(url => URL.revokeObjectURL(url));
+    roundImages = null;
+  }
   roundMap?.destroy();
   roundMap = null;
   document.body.classList.remove('in-round');
@@ -285,6 +291,8 @@ function updateRoundPanel() {
 
 function renderRound() {
   document.body.classList.add('in-round');
+  const images = { controller: new AbortController(), urls: [] };
+  roundImages = images;
   const { phase, location, players, me, submitted } = room;
   const playing = phase === 'playing';
   const finished = phase === 'finished';
@@ -292,7 +300,7 @@ function renderRound() {
   const localGuess = players.find(p => p.id === me).guess || guess;
   app.innerHTML = `
     <section class="round-stage" aria-label="Spielrunde">
-      <img class="round-photo" src="${safe(location.image)}" alt="Foto des gesuchten Standorts">
+      <img class="round-photo" alt="Foto des gesuchten Standorts">
       <div class="round-hud">
         <div class="round-counter">${svg('crosshair')} Runde ${room.round} / ${room.total} <span id="timer"></span></div>
         <details class="round-roster panel">
@@ -312,7 +320,7 @@ function renderRound() {
         <div class="round-map-heading"><h2>${svg('map')} Karte</h2><button class="icon-button" id="expand-map" type="button" aria-controls="round-map"></button></div>
         <div class="round-map-body">
           <div id="round-map" tabindex="0" role="region" aria-label="Interaktive Karte. Mit Pfeiltasten verschieben, mit Plus und Minus zoomen, mit Enter einen Tipp setzen.">
-            <div class="round-map-surface"><img src="${safe(room.map)}" alt="Karte des Spielgebiets" draggable="false">
+            <div class="round-map-surface"><img alt="Karte des Spielgebiets" draggable="false">
               <div id="local-marker">${localGuess ? markerAt(localGuess, 'guess-marker') : ''}</div>
               ${playing ? '' : `${markerAt(location, 'answer-marker')}<div id="other-markers">${otherMarkers()}</div>`}
             </div>
@@ -323,6 +331,8 @@ function renderRound() {
       </aside>
     </section>`;
   bindRoomActions();
+  loadRoundImage(app.querySelector('.round-photo'), location.image, images);
+  loadRoundImage(app.querySelector('.round-map-surface img'), room.map, images);
   const panel = app.querySelector('.round-map-panel');
   const expand = app.querySelector('#expand-map');
   function labelToggle() {
@@ -347,6 +357,23 @@ function renderRound() {
   app.querySelector('#zoom-minus').onclick = () => roundMap.zoom(1 / 1.5);
   if (playing && !submitted) app.querySelector('#guess').onclick = () => roomAction('guess', guess);
   updateTimer();
+}
+
+async function loadRoundImage(image, path, images) {
+  try {
+    const response = await fetch(path, {
+      headers: { Authorization: 'Bearer ' + stored.player },
+      signal: images.controller.signal
+    });
+    if (!response.ok) throw new Error('Das Rundenbild konnte nicht geladen werden.');
+    const blob = await response.blob();
+    if (images !== roundImages) return;
+    const url = URL.createObjectURL(blob);
+    images.urls.push(url);
+    image.src = url;
+  } catch (error) {
+    if (images === roundImages) errorAt('#error', error);
+  }
 }
 
 function updateTimer() {
@@ -448,7 +475,7 @@ async function admin() {
   app.insertAdjacentHTML('beforeend', `<div class="dashboard">
     <div class="left-column"><section class="panel map-panel"><div class="panel-head"><h2>${svg('map')} Standort markieren</h2></div><div id="admin-map">${map(content.map)}</div><p class="map-tip" id="coordinates">Klicke auf die Karte, um die Position zu verknüpfen.</p></section>
     <section class="panel lobby-panel"><h2>Gespeicherte Orte</h2><ul class="players">${content.locations.map(place => `<li><span><strong>${safe(place.name)}</strong><small>${(place.x * 100).toFixed(1)} % / ${(place.y * 100).toFixed(1)} %</small></span><button class="secondary" data-delete="${safe(place.id)}">Löschen</button></li>`).join('') || '<li>Keine Orte gespeichert.</li>'}</ul></section></div>
-    <aside class="right-column"><section class="panel lobby-panel"><form id="place"><h2>Neuer Standort</h2><label for="place-name">Name</label><input id="place-name" maxlength="80" required><label for="photo">Standortfoto</label><input id="photo" type="file" ${accept} required><button class="primary wide">Ort speichern</button></form>
+    <aside class="right-column"><section class="panel lobby-panel"><form id="place"><h2>Neuer Standort</h2><label for="place-name">Name</label><input id="place-name" maxlength="80" required><label for="photo">Standortfoto</label><input id="photo" type="file" ${accept} required><button class="primary wide" ${content.map ? '' : 'disabled'}>Ort speichern</button></form>
     <form id="replace-map"><div class="divider"></div><h2>Spielkarte importieren</h2><label for="map-file">Kartendatei</label><input id="map-file" type="file" ${accept} required><button class="secondary wide">Karte speichern</button></form>
     <p class="error" id="error" role="status"></p><button id="logout" class="secondary wide">Abmelden</button></section></aside>
   </div>`);
@@ -484,7 +511,13 @@ async function admin() {
 }
 
 async function stats() {
-  const { totals, leaders } = await api('stats');
+  let data;
+  try { data = await api('stats'); } catch (error) {
+    if (error.status !== 401) throw error;
+    app.innerHTML = '<section class="intro"><h1>Spieler<em>statistiken</em></h1><p>Die Statistiken sind dem Adminbereich vorbehalten.</p></section><a class="primary" href="/setup">Zum Admin-Login</a>';
+    return;
+  }
+  const { totals, leaders } = data;
   app.innerHTML = `<section class="intro"><div class="eyebrow">${svg('chart')} COMMUNITY</div><h1>Spieler<em>statistiken</em></h1><p>Ergebnisse aus abgeschlossenen Partien.</p></section>
     <div class="stat-grid">${[['Partien', totals.games, 'gamepad'], ['Spielteilnahmen', totals.entries, 'users'], ['Punkterekord', totals.record, 'trophy']].map(([label, amount, icon]) => `<div class="panel stat"><div class="square">${svg(icon)}</div><strong>${number(amount)}</strong><span>${label}</span></div>`).join('')}</div>
     <section class="panel lobby-panel"><h2>Bestenliste</h2>${leaders.length ? `<table><thead><tr><th>Spieler</th><th>Modus</th><th>Punkte</th><th>Ergebnis</th></tr></thead><tbody>${leaders.map(row => `<tr><td>${safe(row.name)}</td><td>${safe(modes[row.mode][0])}</td><td>${number(row.score)}</td><td>${row.won ? 'Sieg' : 'Teilnahme'}</td></tr>`).join('')}</tbody></table>` : '<p class="subtle">Hier erscheinen die Ergebnisse nach der ersten abgeschlossenen Partie.</p>'}</section>`;
@@ -500,7 +533,10 @@ try {
     api('meta').then(meta => {
       mapSource = meta.map;
       const preview = document.querySelector('#home-map');
-      if (preview) preview.src = mapSource;
+      if (preview && mapSource) {
+        preview.src = mapSource;
+        preview.hidden = false;
+      }
     }).catch(() => {});
     await sync();
     setInterval(sync, 1200);

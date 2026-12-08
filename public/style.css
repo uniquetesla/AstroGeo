@@ -241,3 +241,4 @@ th { color: var(--muted); }
 .kick-player { width: 27px; height: 27px; }
 .kick-player svg { width: 14px; height: 14px; }
 .kick-player:hover { border-color: #b97687; color: #ffd1db; }
+.landing-map img[hidden] { display: none; }

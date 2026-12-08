@@ -1,46 +1,45 @@
 import http from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
-import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
-import { readFile, mkdir } from 'node:fs/promises';
+import { randomInt } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { checkMutation, fail, isAdmin, isToken, limit, login, logout, privateDatabasePath, secureCookies, token } from './security.js';
 
+process.umask(0o077);
 const root = new URL('./', import.meta.url);
-const data = process.env.DATA_DIR || fileURLToPath(new URL("./data/", root));
-await mkdir(data, { recursive: true });
-const db = new DatabaseSync(data + '/astrogeo.sqlite');
+const data = process.env.DATA_DIR || fileURLToPath(new URL('./data', root));
+const db = new DatabaseSync(await privateDatabasePath(data));
 db.exec(`
   PRAGMA journal_mode = WAL;
+  PRAGMA trusted_schema = OFF;
+  PRAGMA secure_delete = ON;
+  PRAGMA busy_timeout = 5000;
   CREATE TABLE IF NOT EXISTS images (id TEXT PRIMARY KEY, mime TEXT, bytes BLOB);
   CREATE TABLE IF NOT EXISTS locations (id TEXT PRIMARY KEY, name TEXT, x REAL, y REAL, image TEXT);
   CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT);
   CREATE TABLE IF NOT EXISTS results (match TEXT, player TEXT, name TEXT, mode TEXT,
     score INTEGER, won INTEGER, played TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (match, player));
 `);
-const getMap = () => db.prepare("SELECT value FROM config WHERE key='map'").get()?.value || '/map.webp';
+const getMap = () => db.prepare("SELECT value FROM config WHERE key='map'").get()?.value || null;
 const locations = () => db.prepare('SELECT * FROM locations').all();
-const demo = [{ id: 'demo', name: 'Westküste', x: .53, y: .69, image: '/scene.webp' }];
-const token = () => randomBytes(24).toString('hex');
 const rooms = new Map();
-const admins = new Map();
-const attempts = new Map();
 const limits = { '1v1': [2, 2], '2v2': [4, 4], free4all: [1, 20] };
-const adminPassword = process.env.ADMIN_PASSWORD || '';
-const hash = (value) => createHash('sha256').update(value).digest();
-const secure = process.env.COOKIE_SECURE === '1' ? '; Secure' : '';
-const cookie = (req, key) => req.headers.cookie?.split('; ').find(item => item.startsWith(key + '='))?.slice(key.length + 1);
 const send = (res, status, value) => {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(value));
 };
-const fail = (status, message) => Object.assign(new Error(message), { status });
 const point = (body) => ['x', 'y'].every(key => typeof body[key] === 'number' && body[key] >= 0 && body[key] <= 1);
 const clean = (value, max) => typeof value === 'string' ? value.trim().slice(0, max) : '';
-async function input(req) {
+async function input(req, maxBytes) {
+  if (Number(req.headers['content-length']) > maxBytes) throw fail(413, 'Die Anfrage ist zu groß.');
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 14 * 1024 * 1024) throw fail(413, 'Die Datei ist zu groß.');
+    if (size > maxBytes) {
+      req.destroy();
+      throw fail(413, 'Die Anfrage ist zu groß.');
+    }
     chunks.push(chunk);
   }
   try {
@@ -63,16 +62,22 @@ function imageUpload(value) {
   db.prepare('INSERT INTO images VALUES (?, ?, ?)').run(id, 'image/' + match[1], bytes);
   return '/media/' + id;
 }
+const roundMedia = (room, kind) => '/round-image/' + room.code + '/' + (room.round + 1) + '/' + kind;
+const member = (room, session) => isToken(session) && room?.players.find(p => p.session === session && !p.left);
+
 function state(room, player) {
   const location = room.rounds?.[room.round];
   return { code: room.code, mode: room.mode, phase: room.phase, host: room.host === player.id,
-    map: room.map || getMap(), round: room.round + 1, total: room.rounds?.length || 0,
+    map: location ? roundMedia(room, 'map') : null, round: room.round + 1, total: room.rounds?.length || 0,
     deadline: room.deadline, me: player.id, submitted: !!player.guess,
     players: room.players.map(({ id, name, score, team, guess, roundScore }) => ({
       id, name, score, team, submitted: !!guess, roundScore,
       guess: id === player.id || room.phase === 'reveal' || room.phase === 'finished' ? guess : undefined
     })),
-    location: location && (room.phase === 'playing' ? { image: location.image } : location)
+    location: location && {
+      image: roundMedia(room, 'photo'),
+      ...(room.phase === 'playing' ? {} : { name: location.name, x: location.x, y: location.y })
+    }
   };
 }
 function begin(room) {
@@ -107,46 +112,31 @@ setInterval(() => {
       try { settle(room); } catch (error) { console.error(error); }
     }
   }
-  for (const [key, expires] of admins) if (now >= expires) admins.delete(key);
-  for (const [key, entry] of attempts) if (now >= entry.until) attempts.delete(key);
 }, 1000).unref();
 
 async function api(req, res, path) {
   const post = req.method === 'POST';
   const get = req.method === 'GET';
   if (!post && !get) throw fail(405, 'Methode nicht erlaubt.');
-  if (post && (!req.headers['content-type']?.startsWith('application/json') || req.headers['sec-fetch-site'] === 'cross-site')) throw fail(403, 'Anfrage abgelehnt.');
-  const body = post ? await input(req) : {};
-  if (path === '/api/meta' && get) return send(res, 200, { map: getMap(), configured: locations().length > 0 });
-  if (path === '/api/stats' && get) {
-    const totals = db.prepare('SELECT COUNT(DISTINCT match) AS games, COUNT(*) AS entries, COALESCE(MAX(score), 0) AS record FROM results').get();
-    const leaders = db.prepare('SELECT name, mode, score, won FROM results ORDER BY score DESC, played DESC LIMIT 20').all();
-    return send(res, 200, { totals, leaders });
-  }
+  if (post) checkMutation(req);
   if (path === '/api/admin/login' && post) {
-    if (!adminPassword || adminPassword.length < 16) throw fail(503, 'Setze ADMIN_PASSWORD mit mindestens 16 Zeichen auf dem Server.');
-    const ip = req.socket.remoteAddress;
-    const now = Date.now();
-    const last = attempts.get(ip);
-    const attempt = last?.until > now ? last : { count: 0, until: now + 15 * 60_000 };
-    if (attempt.count >= 5) throw fail(429, 'Zu viele Versuche. Bitte warte 15 Minuten.');
-    if (!timingSafeEqual(hash(typeof body.password === 'string' && body.password.length <= 1024 ? body.password : ''), hash(adminPassword))) {
-      attempt.count++;
-      attempts.set(ip, attempt);
-      throw fail(401, 'Falsches Passwort.');
-    }
-    attempts.delete(ip);
-    const session = token();
-    admins.set(session, now + 8 * 60 * 60_000);
-    res.setHeader('Set-Cookie', 'astro_admin=' + session + '; HttpOnly; SameSite=Strict; Path=/api/admin; Max-Age=28800' + secure);
+    const clearAttempts = limit(req, res, 'login', 5, 15 * 60_000);
+    const { password } = await input(req, 4096);
+    login(req, res, password, clearAttempts);
     return send(res, 200, { ok: true });
   }
-  if (path.startsWith('/api/admin/')) {
-    const session = cookie(req, 'astro_admin');
-    if (!(admins.get(session) > Date.now())) throw fail(401, 'Bitte melde dich an.');
+  if (path === '/api/stats' || path.startsWith('/api/admin/')) {
+    if (!isAdmin(req)) throw fail(401, 'Bitte melde dich an.');
+    limit(req, res, 'admin', 120, 60_000);
+    if (path === '/api/stats' && get) {
+      const totals = db.prepare('SELECT COUNT(DISTINCT match) AS games, COUNT(*) AS entries, COALESCE(MAX(score), 0) AS record FROM results').get();
+      const leaders = db.prepare('SELECT name, mode, score, won FROM results ORDER BY score DESC, played DESC LIMIT 20').all();
+      return send(res, 200, { totals, leaders });
+    }
+    const upload = path === '/api/admin/map' || path === '/api/admin/location';
+    const body = post ? await input(req, upload ? 14 * 1024 * 1024 : 4096) : {};
     if (path === '/api/admin/logout' && post) {
-      admins.delete(session);
-      res.setHeader('Set-Cookie', 'astro_admin=; HttpOnly; SameSite=Strict; Path=/api/admin; Max-Age=0' + secure);
+      logout(req, res);
       return send(res, 200, { ok: true });
     }
     if (path === '/api/admin/content' && get) return send(res, 200, { map: getMap(), locations: locations() });
@@ -157,6 +147,7 @@ async function api(req, res, path) {
       return send(res, 200, { map });
     }
     if (path === '/api/admin/location' && post) {
+      if (!getMap()) throw fail(409, 'Lade zuerst eine Spielkarte hoch.');
       const name = clean(body.name, 80);
       if (!name || !point(body)) throw fail(400, 'Gib einen Namen ein und markiere den Ort auf der Karte.');
       const image = imageUpload(body.image);
@@ -169,6 +160,17 @@ async function api(req, res, path) {
     }
     throw fail(404, 'Unbekannte Aktion.');
   }
+
+  if (path === '/api/meta' && get) {
+    limit(req, res, 'meta', 180, 60_000);
+    return send(res, 200, { map: getMap() ? '/map-image' : null });
+  }
+  if (!path.startsWith('/api/room/')) throw fail(404, 'Unbekannte Aktion.');
+  if (!post) throw fail(405, 'Methode nicht erlaubt.');
+  const admission = path === '/api/room/create' || path === '/api/room/join';
+  if (admission) limit(req, res, 'admission', 45, 60_000);
+  else limit(req, res, 'room-ip', 3000, 60_000);
+  const body = await input(req, 4096);
 
   let room = rooms.get(clean(body.code, 4).toUpperCase());
   if (path === '/api/room/create' && post) {
@@ -191,17 +193,19 @@ async function api(req, res, path) {
     return send(res, 200, { ...state(room, player), session: player.session });
   }
   if (post && room.kicked.has(body.player)) throw fail(403, 'Der Lobbyhost hat dich aus dem Raum entfernt.');
-  const player = room.players.find(p => p.session === body.player && !p.left);
-  if (!post || !player) throw fail(403, 'Du bist kein Mitglied dieser Lobby.');
+  const player = member(room, body.player);
+  if (!player) throw fail(403, 'Du bist kein Mitglied dieser Lobby.');
+  limit(req, res, 'member', 120, 60_000, player.session);
   if (room.phase === 'playing' && Date.now() >= room.deadline) settle(room);
   if (path === '/api/room/start') {
     if (room.host !== player.id || room.phase !== 'lobby') throw fail(403, 'Nur der Host kann die Partie starten.');
     if (room.players.length < limits[room.mode][0]) throw fail(409, 'Es fehlen noch Spieler.');
     const pool = locations();
-    room.map = pool.length ? getMap() : '/map.webp';
+    const map = getMap();
+    if (!map || !pool.length) throw fail(409, 'Für eine Partie muss der Admin eine Karte und mindestens einen Standort hinterlegen.');
+    room.map = map;
     room.rounds = [];
     while (pool.length && room.rounds.length < 5) room.rounds.push(pool.splice(randomInt(pool.length), 1)[0]);
-    if (!room.rounds.length) room.rounds = demo;
     begin(room);
   } else if (path === '/api/room/guess') {
     if (room.phase !== 'playing' || player.guess || !point(body)) throw fail(409, 'Dieser Tipp kann nicht abgegeben werden.');
@@ -234,12 +238,22 @@ async function api(req, res, path) {
   return send(res, 200, state(room, player));
 }
 
-const files = { '/': ['index.html', 'text/html'], '/setup': ['index.html', 'text/html'], '/statistiken': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/round-map.js': ['round-map.js', 'text/javascript'], '/sound.js': ['sound.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/scene.webp': ['scene.webp', 'image/webp'], '/map.webp': ['map.webp', 'image/webp'] };
-const server = http.createServer(async (req, res) => {
+const files = { '/': ['index.html', 'text/html'], '/setup': ['index.html', 'text/html'], '/statistiken': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/round-map.js': ['round-map.js', 'text/javascript'], '/sound.js': ['sound.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/scene.webp': ['scene.webp', 'image/webp'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'] };
+function sendImage(req, res, url) {
+  const match = /^\/media\/([a-f0-9]{48})$/.exec(url || '');
+  const image = match && db.prepare('SELECT mime, bytes FROM images WHERE id=?').get(match[1]);
+  if (!image) throw fail(404, 'Bild fehlt.');
+  res.writeHead(200, { 'Content-Type': image.mime, 'Cache-Control': 'private, no-store' });
+  res.end(req.method === 'HEAD' ? undefined : image.bytes);
+}
+
+const server = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_000 }, async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Referrer-Policy', 'same-origin');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  if (secureCookies) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+  res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
   try {
     const path = new URL(req.url, 'http://localhost').pathname;
     if (path.startsWith('/api/')) {
@@ -247,11 +261,28 @@ const server = http.createServer(async (req, res) => {
       return await api(req, res, path);
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') throw fail(405, 'Methode nicht erlaubt.');
-    if (/^\/media\/[a-f0-9]{48}$/.test(path)) {
-      const image = db.prepare('SELECT mime, bytes FROM images WHERE id=?').get(path.slice(7));
-      if (!image) throw fail(404, 'Bild fehlt.');
-      res.writeHead(200, { 'Content-Type': image.mime, 'Cache-Control': 'public, max-age=86400' });
-      return res.end(req.method === 'HEAD' ? undefined : image.bytes);
+    if (path === '/map-image') {
+      limit(req, res, 'map-image', 300, 60_000);
+      return sendImage(req, res, getMap());
+    }
+    if (path.startsWith('/media/')) {
+      res.setHeader('Cache-Control', 'no-store');
+      if (!isAdmin(req)) throw fail(404, 'Bild fehlt.');
+      limit(req, res, 'admin-media', 180, 60_000);
+      return sendImage(req, res, path);
+    }
+    if (path.startsWith('/round-image/')) {
+      res.setHeader('Cache-Control', 'no-store');
+      const route = /^\/round-image\/([A-Z0-9]{4})\/([1-5])\/(map|photo)$/.exec(path);
+      const room = route && rooms.get(route[1]);
+      const session = req.headers.authorization?.match(/^Bearer ([a-f0-9]{48})$/)?.[1];
+      if (!member(room, session) || !room.rounds || room.round + 1 !== Number(route[2])) throw fail(404, 'Bild fehlt.');
+      limit(req, res, 'round-media', 120, 60_000, session);
+      return sendImage(req, res, route[3] === 'map' ? room.map : room.rounds[room.round].image);
+    }
+    if (path === '/setup' || path === '/statistiken') {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
     }
     if (!Object.hasOwn(files, path)) throw fail(404, 'Seite nicht gefunden.');
     const [file, type] = files[path];
@@ -263,4 +294,4 @@ const server = http.createServer(async (req, res) => {
     if (!res.headersSent) send(res, error.status || 500, { error: error.status ? error.message : 'Interner Serverfehler.' });
   }
 });
-server.listen(Number(process.env.PORT ?? 3000), process.env.HOST || '0.0.0.0', () => console.log('AstroGeo läuft auf Port ' + server.address().port));
+server.listen(Number(process.env.PORT ?? 3000), process.env.HOST || '127.0.0.1', () => console.log('AstroGeo läuft auf Port ' + server.address().port));
