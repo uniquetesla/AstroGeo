@@ -1,6 +1,6 @@
 # AstroGeo
 
-Multiplayer-Geografie-Spiel für GTA-RP-Communities. Die mitgelieferten Bilder zeigen ein fiktives Demo-Gebiet. Eine freigegebene GTA-5-Karte und eigene RP-Screenshots lassen sich über die App importieren.
+Multiplayer-Geografie-Spiel für GTA-RP-Communities. Importiere eine freigegebene GTA-5-Karte und eigene RP-Screenshots über den Adminbereich.
 
 ## Lokal starten
 
@@ -10,7 +10,7 @@ Node.js 24 oder neuer genügt. Die App verwendet das integrierte SQLite-Modul un
 npm start
 ```
 
-Der Dienst lauscht standardmäßig auf Port 3000. `PORT` und `HOST` lassen sich per Umgebungsvariable setzen.
+Der Dienst lauscht standardmäßig auf `127.0.0.1:3000`. `PORT` und `HOST` lassen sich per Umgebungsvariable setzen.
 
 ## Karte und Orte verwalten
 
@@ -19,7 +19,7 @@ Der Dienst lauscht standardmäßig auf Port 3000. `PORT` und `HOST` lassen sich 
 3. Lade deine freigegebene Karte als PNG, JPG oder WebP hoch.
 4. Klicke den Standort auf der Karte an, gib ihm einen Namen und lade das passende Foto hoch. Pro Bild sind bis zu 10 MB möglich.
 
-Ein Kartentausch setzt eine leere Standortliste voraus. So werden gespeicherte Koordinaten nie auf eine andere Karte übertragen. Die Admin-Sitzung läuft nach acht Stunden ab. Nach fünf Fehlversuchen greift eine IP-basierte 15-Minuten-Sperre. Hinter einem Reverse Proxy zählt die Adresse des Proxys.
+Ein Kartentausch setzt eine leere Standortliste voraus. So werden gespeicherte Koordinaten nie auf eine andere Karte übertragen. Die Admin-Sitzung endet nach 30 Minuten Inaktivität oder spätestens nach acht Stunden. Der Login erlaubt fünf Versuche pro 15 Minuten und Anschluss-IP. Hinter einem Reverse Proxy zählt dessen IP für die Begrenzung der App.
 
 ## Spielen
 
@@ -29,10 +29,12 @@ Starte über **Lobby erstellen** und wähle anschließend deinen Spielmodus. Wä
 
 Der Host kann über die Spielerliste andere Spieler entfernen, auch während einer laufenden Partie. Entfernte Spieler werden zur Startseite zurückgeleitet. Solange die Lobby noch auf den Spielstart wartet, können sie mit dem Raumcode erneut beitreten.
 
-Eine Partie enthält bis zu fünf zufällig ausgewählte, unterschiedliche Orte aus der Standortliste. Ohne eigene Orte gibt es eine Demo-Runde. Pro Runde stehen 60 Sekunden zur Verfügung. Ein exakter Tipp ergibt 5.000 Punkte. In 2v2 werden die Punkte pro Team addiert. Gleichstände auf dem ersten Platz werden als Siege für alle Erstplatzierten gewertet.
+Eine Partie enthält bis zu fünf zufällig ausgewählte, unterschiedliche Orte aus der Standortliste. Zum Starten sind eine importierte Karte und mindestens ein Standort erforderlich. Pro Runde stehen 60 Sekunden zur Verfügung. Ein exakter Tipp ergibt 5.000 Punkte. In 2v2 werden die Punkte pro Team addiert. Gleichstände auf dem ersten Platz werden als Siege für alle Erstplatzierten gewertet.
 
 ## Betrieb auf eigener Domain
 
-Betreibe eine Node-Instanz hinter einem HTTPS-Reverse-Proxy und setze `COOKIE_SECURE=1`. Der Adminbereich ist dann unter `https://<domain>.de/setup` erreichbar. Der öffentliche Spielbereich, die Statistik und der Adminbereich laufen über denselben Dienst.
+Betreibe die Node-Instanz hinter einem HTTPS-Reverse-Proxy. Setze `NODE_ENV=production` und `PUBLIC_ORIGIN=https://deine-domain.de` ohne abschließenden Schrägstrich. Veröffentliche nur den Reverse Proxy und leite Anfragen an den lokalen Node-Port weiter. Setze das Admin-Passwort über die Secret-Verwaltung des Hosts. Für eine zusätzliche Netzwerksperre kannst du `/setup`, `/statistiken`, `/api/admin/`, `/api/stats` und `/media/` am Proxy auf dein VPN oder deine Admin-IP beschränken.
 
-Die SQLite-Datei speichert Uploads, Standorte und abgeschlossene Partien unter `data/astrogeo.sqlite`. Verwende für `DATA_DIR` einen absoluten Pfad auf einem persistenten Volume und sichere die Datenbank regelmäßig. Aktive Lobbys und Admin-Sitzungen liegen im Arbeitsspeicher und enden bei einem Serverneustart.
+Die importierte Startseitenkarte ist öffentlich sichtbar. Rundenbilder erhalten nur Mitglieder der jeweiligen Partie. Lösungskoordinaten werden ihnen erst nach der Tipp-Phase übermittelt. Standortverwaltung und Statistiken sind auf angemeldete Admins beschränkt.
+
+Die SQLite-Datei unter `data/astrogeo.sqlite` speichert Uploads, Standorte und abgeschlossene Partien. Bestehende Uploads bleiben beim Update in der Datenbank. Wenn du bereits eine Karte importiert hast, verwende beim Deployment dasselbe Datenvolume. `DATA_DIR` muss dem Dienstbenutzer gehören und Modus `0700` haben. SQLite-Dateien sind mit Modus `0600` geschützt. Schütze Sicherungen und das Volume ebenfalls auf Host-Ebene. SQLite selbst speichert unverschlüsselt. Aktive Lobbys und Admin-Sitzungen enden bei einem Serverneustart.
