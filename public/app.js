@@ -477,7 +477,12 @@ async function admin() {
     <section class="panel lobby-panel"><h2>Gespeicherte Orte</h2><ul class="players">${content.locations.map(place => `<li><span><strong>${safe(place.name)}</strong><small>${(place.x * 100).toFixed(1)} % / ${(place.y * 100).toFixed(1)} %</small></span><button class="secondary" data-delete="${safe(place.id)}">Löschen</button></li>`).join('') || '<li>Keine Orte gespeichert.</li>'}</ul></section></div>
     <aside class="right-column"><section class="panel lobby-panel"><form id="place"><h2>Neuer Standort</h2><label for="place-name">Name</label><input id="place-name" maxlength="80" required><label for="photo">Standortfoto</label><input id="photo" type="file" ${accept} required><button class="primary wide" ${content.map ? '' : 'disabled'}>Ort speichern</button></form>
     <form id="replace-map"><div class="divider"></div><h2>Spielkarte importieren</h2><label for="map-file">Kartendatei</label><input id="map-file" type="file" ${accept} required><button class="secondary wide">Karte speichern</button></form>
-    <p class="error" id="error" role="status"></p><button id="logout" class="secondary wide">Abmelden</button></section></aside>
+    <p class="error" id="error" role="status"></p><button id="logout" class="secondary wide">Abmelden</button></section>
+    <section class="panel lobby-panel"><h2>Statistiken</h2>
+      <p class="subtle">Löscht die gespeicherten Ergebnisse abgeschlossener Partien.</p>
+      <button id="reset-stats" class="secondary wide" type="button">Statistiken zurücksetzen</button>
+      <p class="subtle" id="reset-status" role="status" hidden></p>
+    </section></aside>
   </div>`);
   const select = p => {
     guess = p;
@@ -508,6 +513,24 @@ async function admin() {
     if (confirm('Diesen Standort löschen?')) change('delete', () => ({ id: btn.dataset.delete }));
   });
   document.querySelector('#logout').onclick = () => change('logout', () => ({}));
+  const reset = document.querySelector('#reset-stats');
+  reset.onclick = async () => {
+    if (actionPending || !confirm('Alle gespeicherten Spielergebnisse endgültig löschen?')) return;
+    actionPending = reset.disabled = true;
+    const status = document.querySelector('#reset-status');
+    status.hidden = false;
+    status.classList.remove('error');
+    status.textContent = 'Statistiken werden zurückgesetzt …';
+    try {
+      const { deleted } = await api('admin/stats/reset', { confirm: true });
+      status.textContent = deleted ? 'Statistiken wurden zurückgesetzt.' : 'Es waren keine Ergebnisse gespeichert.';
+    } catch (error) {
+      status.classList.add('error');
+      status.textContent = error.message;
+    } finally {
+      actionPending = reset.disabled = false;
+    }
+  };
 }
 
 async function stats() {

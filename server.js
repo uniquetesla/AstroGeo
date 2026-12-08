@@ -139,6 +139,11 @@ async function api(req, res, path) {
       logout(req, res);
       return send(res, 200, { ok: true });
     }
+    if (path === '/api/admin/stats/reset' && post) {
+      if (body.confirm !== true) throw fail(400, 'Bestätige das Zurücksetzen der Statistiken.');
+      const { changes } = db.prepare('DELETE FROM results').run();
+      return send(res, 200, { deleted: changes });
+    }
     if (path === '/api/admin/content' && get) return send(res, 200, { map: getMap(), locations: locations() });
     if (path === '/api/admin/map' && post) {
       if (locations().length) throw fail(409, 'Lösche zuerst die Orte, damit keine alten Koordinaten auf die neue Karte übertragen werden.');

@@ -29,9 +29,15 @@ export async function privateDatabasePath(directory) {
 }
 
 export const secureCookies = process.env.NODE_ENV === 'production' || process.env.COOKIE_SECURE === '1';
-const publicOrigin = process.env.PUBLIC_ORIGIN;
-if (secureCookies && (!publicOrigin || new URL(publicOrigin).protocol !== 'https:' || new URL(publicOrigin).origin !== publicOrigin)) {
-  throw new Error('Für HTTPS-Betrieb muss PUBLIC_ORIGIN eine HTTPS-Origin ohne Pfad sein.');
+function parseOrigin(value) {
+  const url = URL.parse(value ?? '');
+  if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password ||
+      url.pathname !== '/' || url.search || url.hash || (secureCookies && url.protocol !== 'https:')) return null;
+  return url.origin;
+}
+const publicOrigin = parseOrigin(process.env.PUBLIC_ORIGIN?.trim());
+if (process.env.PUBLIC_ORIGIN && !publicOrigin) {
+  console.warn('PUBLIC_ORIGIN ist ungültig. Die Origin wird anhand des Host-Headers geprüft.');
 }
 const cookieName = secureCookies ? '__Host-astro_admin' : 'astro_admin';
 const cookieFlags = 'HttpOnly; SameSite=Strict; Path=/' + (secureCookies ? '; Secure' : '');
@@ -60,7 +66,9 @@ export function limit(req, res, scope, max, windowMs, identity = req.socket.remo
 export function checkMutation(req) {
   const type = req.headers['content-type']?.split(';')[0].trim().toLowerCase();
   const origin = req.headers.origin;
-  const expected = publicOrigin || ('http://' + req.headers.host);
+  const host = req.headers.host;
+  const scheme = secureCookies ? 'https://' : 'http://';
+  const expected = publicOrigin || (host && parseOrigin(scheme + host));
   if (type !== 'application/json' || req.headers['sec-fetch-site'] === 'cross-site' || (origin && origin !== expected)) {
     throw fail(403, 'Anfrage abgelehnt.');
   }
