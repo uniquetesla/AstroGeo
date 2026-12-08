@@ -38,6 +38,9 @@ const tilesReady = map => Boolean(map && db.prepare('SELECT 1 FROM config WHERE 
 const locations = () => db.prepare('SELECT * FROM locations').all();
 const rooms = new Map();
 const limits = { '1v1': [2, 2], '2v2': [4, 4], free4all: [1, 20] };
+const roundTimes = [30, 60, 90, 120];
+const countLocations = db.prepare('SELECT COUNT(*) AS count FROM locations');
+const availableRounds = () => Math.min(20, countLocations.get().count);
 const send = (res, status, value) => {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(value));
@@ -84,6 +87,7 @@ function state(room, player) {
   return { code: room.code, mode: room.mode, phase: room.phase, host: room.host === player.id,
     map: location ? roundMedia(room, 'map') : null, mapSizes: location ? mapSizes(room.map) : [], tileLevels: location ? tileLevels(room.map) : [], round: room.round + 1, total: room.rounds?.length || 0,
     deadline: room.deadline, me: player.id, submitted: !!player.guess,
+    settings: { roundCount: room.roundCount, roundTime: room.roundTime, availableRounds: room.phase === 'lobby' ? availableRounds() : undefined },
     players: room.players.map(({ id, name, score, team, guess, roundScore }) => ({
       id, name, score, team, submitted: !!guess, roundScore,
       guess: id === player.id || room.phase === 'reveal' || room.phase === 'finished' ? guess : undefined
@@ -96,7 +100,7 @@ function state(room, player) {
 }
 function begin(room) {
   room.phase = 'playing';
-  room.deadline = Date.now() + 60_000;
+  room.deadline = Date.now() + room.roundTime * 1000;
   room.players.forEach(p => { p.guess = null; p.roundScore = 0; });
 }
 function settle(room) {
@@ -257,12 +261,15 @@ async function api(req, res, path) {
 
   let room = rooms.get(clean(body.code, 4).toUpperCase());
   if (path === '/api/room/create' && post) {
-    if (!Object.hasOwn(limits, body.mode)) throw fail(400, 'Wähle einen Spielmodus.');
+    if (typeof body.mode !== 'string' || !Object.hasOwn(limits, body.mode)) throw fail(400, 'Wähle einen Spielmodus.');
     if (rooms.size >= 2000) throw fail(503, 'Derzeit sind alle Lobbyplätze belegt.');
     let code;
     const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     do { code = Array.from({ length: 4 }, () => alphabet[randomInt(alphabet.length)]).join(''); } while (rooms.has(code));
-    room = { id: token(), code, mode: body.mode, phase: 'lobby', players: [], kicked: new Set(), round: 0, updated: Date.now() };
+    room = {
+      id: token(), code, mode: body.mode, phase: 'lobby', players: [], kicked: new Set(),
+      round: 0, roundCount: Math.max(1, Math.min(5, availableRounds())), roundTime: 60, updated: Date.now()
+    };
     rooms.set(code, room);
   }
   if (!room) throw fail(404, 'Dieser Raumcode wurde nicht gefunden.');
@@ -280,15 +287,31 @@ async function api(req, res, path) {
   if (!player) throw fail(403, 'Du bist kein Mitglied dieser Lobby.');
   limit(req, res, 'member', 120, 60_000, player.session);
   if (room.phase === 'playing' && Date.now() >= room.deadline) settle(room);
-  if (path === '/api/room/start') {
+  if (path === '/api/room/settings') {
+    if (room.host !== player.id) throw fail(403, 'Nur der Host kann die Lobby-Einstellungen ändern.');
+    if (room.phase !== 'lobby') throw fail(409, 'Die Partie hat bereits begonnen.');
+    const { mode, roundCount, roundTime } = body;
+    if (typeof mode !== 'string' || !Object.hasOwn(limits, mode)) throw fail(400, 'Wähle einen Spielmodus.');
+    if (room.players.length > limits[mode][1]) throw fail(409, 'Für diesen Spielmodus sind zu viele Spieler in der Lobby.');
+    if (!Number.isInteger(roundCount) || roundCount < 1 || roundCount > Math.max(1, availableRounds())) {
+      throw fail(400, 'Wähle eine Rundenzahl passend zu den verfügbaren Standorten (maximal 20).');
+    }
+    if (!roundTimes.includes(roundTime)) throw fail(400, 'Wähle eine gültige Rundenzeit.');
+    if (room.mode !== mode) {
+      room.players.forEach((member, index) => { member.team = mode === '2v2' ? index % 2 + 1 : null; });
+      room.mode = mode;
+    }
+    room.roundCount = roundCount;
+    room.roundTime = roundTime;
+  } else if (path === '/api/room/start') {
     if (room.host !== player.id || room.phase !== 'lobby') throw fail(403, 'Nur der Host kann die Partie starten.');
     if (room.players.length < limits[room.mode][0]) throw fail(409, 'Es fehlen noch Spieler.');
     const pool = locations();
     const map = getMap();
     if (!map || !pool.length) throw fail(409, 'Für eine Partie muss der Admin eine Karte und mindestens einen Standort hinterlegen.');
+    if (pool.length < room.roundCount) throw fail(409, 'Es gibt inzwischen weniger Standorte. Passe die Rundenzahl in den Lobby-Einstellungen an.');
     room.map = map;
-    room.rounds = [];
-    while (pool.length && room.rounds.length < 5) room.rounds.push(pool.splice(randomInt(pool.length), 1)[0]);
+    room.rounds = Array.from({ length: room.roundCount }, () => pool.splice(randomInt(pool.length), 1)[0]);
     begin(room);
   } else if (path === '/api/room/guess') {
     if (room.phase !== 'playing' || player.guess || !point(body)) throw fail(409, 'Dieser Tipp kann nicht abgegeben werden.');
@@ -364,7 +387,7 @@ const server = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_00
     }
     if (path.startsWith('/round-image/')) {
       res.setHeader('Cache-Control', 'no-store');
-      const route = /^\/round-image\/([A-Z0-9]{4})\/([1-5])\/(map|photo)$/.exec(path);
+      const route = /^\/round-image\/([A-Z0-9]{4})\/([1-9]\d?)\/(map|photo)$/.exec(path);
       const room = route && rooms.get(route[1]);
       const session = req.headers.authorization?.match(/^Bearer ([a-f0-9]{48})$/)?.[1];
       if (!member(room, session) || !room.rounds || room.round + 1 !== Number(route[2])) throw fail(404, 'Bild fehlt.');

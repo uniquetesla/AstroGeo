@@ -31,7 +31,7 @@ Starte über **Lobby erstellen** und wähle anschließend deinen Spielmodus. Wä
 
 Der Host kann über die Spielerliste andere Spieler entfernen, auch während einer laufenden Partie. Entfernte Spieler werden zur Startseite zurückgeleitet. Solange die Lobby noch auf den Spielstart wartet, können sie mit dem Raumcode erneut beitreten.
 
-Eine Partie enthält bis zu fünf zufällig ausgewählte, unterschiedliche Orte aus der Standortliste. Zum Starten sind eine importierte Karte und mindestens ein Standort erforderlich. Pro Runde stehen 60 Sekunden zur Verfügung. Ein Tipp innerhalb des im Setup markierten Radius von 1 % der Kartenabmessungen ergibt 5.000 Punkte. In 2v2 werden die Punkte pro Team addiert. Gleichstände auf dem ersten Platz werden als Siege für alle Erstplatzierten gewertet.
+Vor dem Start kann der Host unter **Lobby-Einstellungen** den Modus, die Rundenzahl und die Zeit pro Runde ändern. Standard sind bis zu fünf Runden mit je 60 Sekunden. Zwischen 30 und 120 Sekunden sowie bis zu 20 Runden sind wählbar. Jede Runde verwendet einen anderen verfügbaren Standort. Zum Starten sind eine importierte Karte und mindestens ein Standort erforderlich. Ein Tipp innerhalb des im Setup markierten Radius von 1 % der Kartenabmessungen ergibt 5.000 Punkte. In 2v2 werden die Punkte pro Team addiert. Gleichstände auf dem ersten Platz werden als Siege für alle Erstplatzierten gewertet.
 
 ## Betrieb auf eigener Domain
 
