@@ -25,6 +25,8 @@ Ein Kartentausch setzt eine leere Standortliste voraus. So werden gespeicherte K
 
 Der Host erstellt eine Lobby und teilt den vierstelligen Code. 1v1 startet mit zwei Personen, 2v2 mit vier Personen in zwei automatisch zugeteilten Teams und Free-for-all mit 1–20 Personen.
 
+Starte über **Lobby erstellen** und wähle anschließend deinen Spielmodus. Während der Runde liegt die Karte unten rechts über dem Standortfoto. Du kannst sie vergrößern, mit Mausrad oder Zwei-Finger-Geste zoomen und per Ziehen verschieben. Ein Klick oder Tipp auf die Karte setzt den Pin. Der Lautsprecher in der Navigation schaltet die Spieltöne ein oder aus.
+
 Eine Partie enthält bis zu fünf zufällig ausgewählte, unterschiedliche Orte aus der Standortliste. Ohne eigene Orte gibt es eine Demo-Runde. Pro Runde stehen 60 Sekunden zur Verfügung. Ein exakter Tipp ergibt 5.000 Punkte. In 2v2 werden die Punkte pro Team addiert. Gleichstände auf dem ersten Platz werden als Siege für alle Erstplatzierten gewertet.
 
 ## Betrieb auf eigener Domain

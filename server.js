@@ -70,7 +70,7 @@ function state(room, player) {
     deadline: room.deadline, me: player.id, submitted: !!player.guess,
     players: room.players.map(({ id, name, score, team, guess, roundScore }) => ({
       id, name, score, team, submitted: !!guess, roundScore,
-      guess: room.phase === 'reveal' || room.phase === 'finished' ? guess : undefined
+      guess: id === player.id || room.phase === 'reveal' || room.phase === 'finished' ? guess : undefined
     })),
     location: location && (room.phase === 'playing' ? { image: location.image } : location)
   };
@@ -225,7 +225,7 @@ async function api(req, res, path) {
   return send(res, 200, state(room, player));
 }
 
-const files = { '/': ['index.html', 'text/html'], '/setup': ['index.html', 'text/html'], '/statistiken': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/scene.webp': ['scene.webp', 'image/webp'], '/map.webp': ['map.webp', 'image/webp'] };
+const files = { '/': ['index.html', 'text/html'], '/setup': ['index.html', 'text/html'], '/statistiken': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/round-map.js': ['round-map.js', 'text/javascript'], '/sound.js': ['sound.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/scene.webp': ['scene.webp', 'image/webp'], '/map.webp': ['map.webp', 'image/webp'] };
 const server = http.createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
