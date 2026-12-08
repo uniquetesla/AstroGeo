@@ -115,7 +115,7 @@ function home() {
   clearRound();
   app.innerHTML = `
     <section class="landing panel">
-      <img class="landing-map" id="home-map" src="${safe(mapSource)}" alt="Karte des AstroGeo-Spielgebiets">
+      <div class="landing-map"><img id="home-map" src="${safe(mapSource)}" alt="Karte des AstroGeo-Spielgebiets"></div>
       <div class="landing-content">
         <div class="eyebrow">${svg('crosshair')} GTA RP · GEO CHALLENGE</div>
         <h1>Wo bist du in <em>Los Santos?</em></h1>
@@ -176,7 +176,7 @@ async function enter(action, data) {
   actionPending = true;
   try {
     const next = await api('room/' + action, data);
-    stored = { code: next.code, player: next.me };
+    stored = { code: next.code, player: next.session };
     sessionStorage.setItem('astroRoom', JSON.stringify(stored));
     generation++;
     guess = null;
@@ -188,7 +188,13 @@ async function enter(action, data) {
   finally { actionPending = false; }
 }
 const teamTotals = players => [1, 2].map(team => players.filter(p => p.team === team).reduce((sum, p) => sum + p.score, 0));
-const playerList = () => `<ul class="players">${[...room.players].sort((a, b) => b.score - a.score).map(p => `<li><span><strong>${safe(p.name)}</strong><small>${p.id === room.me ? 'Du' : ''}${p.team ? (p.id === room.me ? ' · ' : '') + 'Team ' + p.team : ''}${room.phase === 'playing' && p.submitted ? ' · Tipp abgegeben' : ''}</small></span><span>${number(p.score)} Pkt.</span></li>`).join('')}</ul>`;
+function playerList() {
+  const canKick = room.host && room.phase !== 'finished';
+  return `<ul class="players">${[...room.players].sort((a, b) => b.score - a.score).map(p => `
+    <li><span><strong>${safe(p.name)}</strong><small>${p.id === room.me ? 'Du' : ''}${p.team ? (p.id === room.me ? ' · ' : '') + 'Team ' + p.team : ''}${room.phase === 'playing' && p.submitted ? ' · Tipp abgegeben' : ''}</small></span>
+    <div class="player-actions"><span>${number(p.score)} Pkt.</span>
+      ${canKick && p.id !== room.me ? `<button type="button" class="icon-button kick-player" data-kick="${p.id}" aria-label="${safe(p.name)} entfernen" title="Spieler entfernen">${svg('close')}</button>` : ''}</div></li>`).join('')}</ul>`;
+}
 
 function clearRound() {
   roundMap?.destroy();
@@ -229,8 +235,9 @@ function outcome() {
   const me = room.players.find(p => p.id === room.me);
   if (room.mode === '2v2') {
     const [first, second] = teamTotals(room.players);
-    if (first === second) return { title: 'Unentschieden', description: 'Beide Teams haben gleich viele Punkte.' };
-    const team = first > second ? 1 : 2;
+    const bothTeams = room.players.some(p => p.team === 1) && room.players.some(p => p.team === 2);
+    if (first === second && bothTeams) return { title: 'Unentschieden', description: 'Beide Teams haben gleich viele Punkte.' };
+    const team = bothTeams ? (first > second ? 1 : 2) : me.team;
     return { won: me.team === team, title: me.team === team ? 'Team-Sieg!' : 'Partie beendet', description: 'Team ' + team + ' gewinnt mit ' + number(Math.max(first, second)) + ' Punkten.' };
   }
   const highest = Math.max(...room.players.map(p => p.score));
@@ -252,9 +259,22 @@ function roundControls() {
 }
 function bindRoomActions() {
   app.querySelectorAll('[data-action]').forEach(btn => btn.onclick = () => roomAction(btn.dataset.action));
+  bindKickButtons();
+}
+function bindKickButtons() {
+  app.querySelectorAll('[data-kick]').forEach(button => button.onclick = () => {
+    const target = room.players.find(p => p.id === button.dataset.kick);
+    if (target && confirm(target.name + ' aus der Lobby entfernen?')) roomAction('kick', { target: target.id });
+  });
+}
+function otherMarkers() {
+  return room.players.filter(p => p.id !== room.me && p.guess).map(p => markerAt(p.guess, 'other-marker', p.name)).join('');
 }
 function updateRoundPanel() {
   app.querySelector('#round-roster').innerHTML = playerList();
+  bindKickButtons();
+  const markers = app.querySelector('#other-markers');
+  if (markers) markers.innerHTML = otherMarkers();
   const submit = app.querySelector('#guess');
   if (submit) {
     submit.disabled = !guess || room.submitted;
@@ -294,7 +314,7 @@ function renderRound() {
           <div id="round-map" tabindex="0" role="region" aria-label="Interaktive Karte. Mit Pfeiltasten verschieben, mit Plus und Minus zoomen, mit Enter einen Tipp setzen.">
             <div class="round-map-surface"><img src="${safe(room.map)}" alt="Karte des Spielgebiets" draggable="false">
               <div id="local-marker">${localGuess ? markerAt(localGuess, 'guess-marker') : ''}</div>
-              ${playing ? '' : markerAt(location, 'answer-marker') + players.filter(p => p.id !== me && p.guess).map(p => markerAt(p.guess, 'other-marker', p.name)).join('')}
+              ${playing ? '' : `${markerAt(location, 'answer-marker')}<div id="other-markers">${otherMarkers()}</div>`}
             </div>
           </div>
           <div class="map-controls"><button type="button" id="zoom-plus" aria-label="Hineinzoomen">${svg('plus')}</button><button type="button" id="zoom-minus" aria-label="Herauszoomen">${svg('minus')}</button></div>
@@ -387,7 +407,8 @@ async function sync() {
   } catch (error) {
     if (current !== generation) return;
     if ([403, 404].includes(error.status)) {
-      stored = room = null;
+      stored = room = guess = null;
+      mapExpanded = false;
       sessionStorage.removeItem('astroRoom');
       home();
     }

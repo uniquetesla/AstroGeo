@@ -177,20 +177,21 @@ async function api(req, res, path) {
     let code;
     const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     do { code = Array.from({ length: 4 }, () => alphabet[randomInt(alphabet.length)]).join(''); } while (rooms.has(code));
-    room = { id: token(), code, mode: body.mode, phase: 'lobby', players: [], round: 0, updated: Date.now() };
+    room = { id: token(), code, mode: body.mode, phase: 'lobby', players: [], kicked: new Set(), round: 0, updated: Date.now() };
     rooms.set(code, room);
   }
   if (!room) throw fail(404, 'Dieser Raumcode wurde nicht gefunden.');
   if (post && ['/api/room/create', '/api/room/join'].includes(path)) {
     if (room.phase !== 'lobby') throw fail(409, 'Diese Partie hat bereits begonnen.');
     if (room.players.length >= limits[room.mode][1]) throw fail(409, 'Diese Lobby ist voll.');
-    const player = { id: token(), name: clean(body.name, 24) || 'Spieler ' + (room.players.length + 1), score: 0, team: room.mode === '2v2' ? (room.players.filter(p => p.team === 1).length <= room.players.filter(p => p.team === 2).length ? 1 : 2) : null };
+    const player = { id: token(), session: token(), name: clean(body.name, 24) || 'Spieler ' + (room.players.length + 1), score: 0, team: room.mode === '2v2' ? (room.players.filter(p => p.team === 1).length <= room.players.filter(p => p.team === 2).length ? 1 : 2) : null };
     room.players.push(player);
     room.host ||= player.id;
     room.updated = Date.now();
-    return send(res, 200, state(room, player));
+    return send(res, 200, { ...state(room, player), session: player.session });
   }
-  const player = room.players.find(p => p.id === body.player && !p.left);
+  if (post && room.kicked.has(body.player)) throw fail(403, 'Der Lobbyhost hat dich aus dem Raum entfernt.');
+  const player = room.players.find(p => p.session === body.player && !p.left);
   if (!post || !player) throw fail(403, 'Du bist kein Mitglied dieser Lobby.');
   if (room.phase === 'playing' && Date.now() >= room.deadline) settle(room);
   if (path === '/api/room/start') {
@@ -210,6 +211,14 @@ async function api(req, res, path) {
     if (room.host !== player.id || room.phase !== 'reveal') throw fail(403, 'Nur der Host kann die nächste Runde starten.');
     room.round++;
     begin(room);
+  } else if (path === '/api/room/kick') {
+    if (room.host !== player.id) throw fail(403, 'Nur der Host kann Spieler entfernen.');
+    if (room.phase === 'finished') throw fail(409, 'Die Partie ist bereits beendet.');
+    const target = room.players.find(p => p.id === body.target && !p.left);
+    if (!target || target === player) throw fail(400, 'Wähle einen anderen Spieler aus dieser Lobby.');
+    room.players = room.players.filter(p => p !== target);
+    room.kicked.add(target.session);
+    if (room.phase === 'playing' && room.players.every(p => p.guess || p.left)) settle(room);
   } else if (path === '/api/room/leave') {
     if (room.phase === 'lobby') room.players = room.players.filter(p => p.id !== player.id);
     else player.left = true;
