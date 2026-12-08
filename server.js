@@ -15,12 +15,18 @@ db.exec(`
   PRAGMA secure_delete = ON;
   PRAGMA busy_timeout = 5000;
   CREATE TABLE IF NOT EXISTS images (id TEXT PRIMARY KEY, mime TEXT, bytes BLOB);
+  CREATE TABLE IF NOT EXISTS map_variants (
+    image_id TEXT NOT NULL, size INTEGER NOT NULL, bytes BLOB NOT NULL,
+    PRIMARY KEY (image_id, size)
+  );
   CREATE TABLE IF NOT EXISTS locations (id TEXT PRIMARY KEY, name TEXT, x REAL, y REAL, image TEXT);
   CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT);
   CREATE TABLE IF NOT EXISTS results (match TEXT, player TEXT, name TEXT, mode TEXT,
     score INTEGER, won INTEGER, played TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (match, player));
 `);
 const getMap = () => db.prepare("SELECT value FROM config WHERE key='map'").get()?.value || null;
+const mapLevels = [512, 1024, 2048, 4096];
+const mapSizes = url => url ? db.prepare('SELECT size FROM map_variants WHERE image_id=? ORDER BY size').all(url.slice(7)).map(row => row.size) : [];
 const locations = () => db.prepare('SELECT * FROM locations').all();
 const rooms = new Map();
 const limits = { '1v1': [2, 2], '2v2': [4, 4], free4all: [1, 20] };
@@ -68,7 +74,7 @@ const member = (room, session) => isToken(session) && room?.players.find(p => p.
 function state(room, player) {
   const location = room.rounds?.[room.round];
   return { code: room.code, mode: room.mode, phase: room.phase, host: room.host === player.id,
-    map: location ? roundMedia(room, 'map') : null, round: room.round + 1, total: room.rounds?.length || 0,
+    map: location ? roundMedia(room, 'map') : null, mapSizes: location ? mapSizes(room.map) : [], round: room.round + 1, total: room.rounds?.length || 0,
     deadline: room.deadline, me: player.id, submitted: !!player.guess,
     players: room.players.map(({ id, name, score, team, guess, roundScore }) => ({
       id, name, score, team, submitted: !!guess, roundScore,
@@ -134,7 +140,7 @@ async function api(req, res, path) {
   if (path.startsWith('/api/admin/')) {
     if (!isAdmin(req)) throw fail(401, 'Bitte melde dich an.');
     limit(req, res, 'admin', 120, 60_000);
-    const upload = path === '/api/admin/map' || path === '/api/admin/location';
+    const upload = path === '/api/admin/map' || path === '/api/admin/location' || path === '/api/admin/map-variants';
     const body = post ? await input(req, upload ? 14 * 1024 * 1024 : 4096) : {};
     if (path === '/api/admin/logout' && post) {
       logout(req, res);
@@ -145,7 +151,31 @@ async function api(req, res, path) {
       const { changes } = db.prepare('DELETE FROM results').run();
       return send(res, 200, { deleted: changes });
     }
-    if (path === '/api/admin/content' && get) return send(res, 200, { map: getMap(), locations: locations() });
+    if (path === '/api/admin/content' && get) {
+      const map = getMap();
+      return send(res, 200, { map, mapSizes: mapSizes(map), locations: locations() });
+    }
+    if (path === '/api/admin/map-variants' && post) {
+      const map = getMap();
+      if (!map || map !== body.map) throw fail(409, 'Die Spielkarte wurde zwischenzeitlich geändert.');
+      const variants = body.variants;
+      if (!Array.isArray(variants) || !variants.length || variants.length > mapLevels.length ||
+          new Set(variants.map(item => item?.size)).size !== variants.length) throw fail(400, 'Ungültige Kartenauflösungen.');
+      const images = variants.map(item => {
+        const match = typeof item?.image === 'string' && /^data:image\/webp;base64,([A-Za-z0-9+/=]+)$/.exec(item.image);
+        if (!mapLevels.includes(item?.size) || !match) throw fail(400, 'Ungültige Kartenauflösung.');
+        const bytes = Buffer.from(match[1], 'base64');
+        if (bytes.toString('ascii', 0, 4) !== 'RIFF' || bytes.toString('ascii', 8, 12) !== 'WEBP') throw fail(400, 'Ungültiges Kartenbild.');
+        return { size: item.size, bytes };
+      });
+      const insert = db.prepare('INSERT INTO map_variants VALUES (?, ?, ?) ON CONFLICT(image_id, size) DO NOTHING');
+      db.exec('BEGIN');
+      try {
+        for (const image of images) insert.run(map.slice(7), image.size, image.bytes);
+        db.exec('COMMIT');
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+      return send(res, 200, { sizes: mapSizes(map) });
+    }
     if (path === '/api/admin/map' && post) {
       if (locations().length) throw fail(409, 'Lösche zuerst die Orte, damit keine alten Koordinaten auf die neue Karte übertragen werden.');
       const map = imageUpload(body.image);
@@ -169,7 +199,9 @@ async function api(req, res, path) {
 
   if (path === '/api/meta' && get) {
     limit(req, res, 'meta', 180, 60_000);
-    return send(res, 200, { map: getMap() ? '/map-image' : null });
+    const map = getMap();
+    const [preview] = mapSizes(map);
+    return send(res, 200, { map: map ? '/map-image' + (preview ? '?size=' + preview : '') : null });
   }
   if (!path.startsWith('/api/room/')) throw fail(404, 'Unbekannte Aktion.');
   if (!post) throw fail(405, 'Methode nicht erlaubt.');
@@ -244,10 +276,12 @@ async function api(req, res, path) {
   return send(res, 200, state(room, player));
 }
 
-const files = { '/': ['index.html', 'text/html'], '/setup': ['index.html', 'text/html'], '/statistiken': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/round-map.js': ['round-map.js', 'text/javascript'], '/sound.js': ['sound.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/scene.webp': ['scene.webp', 'image/webp'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'] };
-function sendImage(req, res, url) {
+const files = { '/': ['index.html', 'text/html'], '/setup': ['index.html', 'text/html'], '/statistiken': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/round-map.js': ['round-map.js', 'text/javascript'], '/sound.js': ['sound.js', 'text/javascript'], '/map-images.js': ['map-images.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/scene.webp': ['scene.webp', 'image/webp'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'] };
+function sendImage(req, res, url, size) {
   const match = /^\/media\/([a-f0-9]{48})$/.exec(url || '');
-  const image = match && db.prepare('SELECT mime, bytes FROM images WHERE id=?').get(match[1]);
+  const image = match && (mapLevels.includes(size) &&
+    db.prepare("SELECT 'image/webp' AS mime, bytes FROM map_variants WHERE image_id=? AND size=?").get(match[1], size) ||
+    db.prepare('SELECT mime, bytes FROM images WHERE id=?').get(match[1]));
   if (!image) throw fail(404, 'Bild fehlt.');
   res.writeHead(200, { 'Content-Type': image.mime, 'Cache-Control': 'private, no-store' });
   res.end(req.method === 'HEAD' ? undefined : image.bytes);
@@ -261,7 +295,9 @@ const server = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_00
   if (secureCookies) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
   res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
   try {
-    const path = new URL(req.url, 'http://localhost').pathname;
+    const url = new URL(req.url, 'http://localhost');
+    const path = url.pathname;
+    const size = Number(url.searchParams.get('size'));
     if (path.startsWith('/api/')) {
       res.setHeader('Cache-Control', 'no-store');
       return await api(req, res, path);
@@ -269,13 +305,13 @@ const server = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_00
     if (req.method !== 'GET' && req.method !== 'HEAD') throw fail(405, 'Methode nicht erlaubt.');
     if (path === '/map-image') {
       limit(req, res, 'map-image', 300, 60_000);
-      return sendImage(req, res, getMap());
+      return sendImage(req, res, getMap(), size);
     }
     if (path.startsWith('/media/')) {
       res.setHeader('Cache-Control', 'no-store');
       if (!isAdmin(req)) throw fail(404, 'Bild fehlt.');
       limit(req, res, 'admin-media', 180, 60_000);
-      return sendImage(req, res, path);
+      return sendImage(req, res, path, size);
     }
     if (path.startsWith('/round-image/')) {
       res.setHeader('Cache-Control', 'no-store');
@@ -284,7 +320,7 @@ const server = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_00
       const session = req.headers.authorization?.match(/^Bearer ([a-f0-9]{48})$/)?.[1];
       if (!member(room, session) || !room.rounds || room.round + 1 !== Number(route[2])) throw fail(404, 'Bild fehlt.');
       limit(req, res, 'round-media', 120, 60_000, session);
-      return sendImage(req, res, route[3] === 'map' ? room.map : room.rounds[room.round].image);
+      return route[3] === 'map' ? sendImage(req, res, room.map, size) : sendImage(req, res, room.rounds[room.round].image);
     }
     if (path === '/setup') {
       res.setHeader('Cache-Control', 'no-store');

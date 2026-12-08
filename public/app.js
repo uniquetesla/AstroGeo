@@ -1,3 +1,4 @@
+import { makeMapVariants, progressiveMap } from './map-images.js';
 import { mountRoundMap } from './round-map.js';
 import { playSound, soundEnabled, toggleSound, unlockSound } from './sound.js';
 
@@ -67,10 +68,10 @@ const errorAt = (target, error) => {
 };
 const markerAt = (p, cls, label = '') => '<span title="' + safe(label) + '" class="marker ' + cls + '" style="left:' + p.x * 100 + '%;top:' + p.y * 100 + '%">' + svg('pin') + '</span>';
 
-function interactiveMap(id, markers, source) {
+function interactiveMap(id, markers) {
   return `<div class="interactive-map">
     <div id="${id}" class="map-viewport" tabindex="0" role="region" aria-label="Interaktive Karte. Mit Pfeiltasten verschieben, mit Plus und Minus zoomen, mit Enter einen Pin setzen.">
-      <div class="round-map-surface"><img ${source ? 'src="' + safe(source) + '"' : ''} alt="Karte des Spielgebiets" draggable="false">${markers}</div>
+      <div class="round-map-surface"><img alt="Karte des Spielgebiets" draggable="false">${markers}</div>
     </div>
     <div class="map-controls">
       <button type="button" data-map-zoom="in" aria-label="Hineinzoomen">${svg('plus')}</button>
@@ -78,13 +79,14 @@ function interactiveMap(id, markers, source) {
     </div>
   </div>`;
 }
-function bindMap(id, onPoint) {
+function bindMap(id, onPoint, source) {
   const viewport = app.querySelector('#' + id);
   const controls = viewport.parentElement;
-  const controller = mountRoundMap(viewport, onPoint);
+  const image = progressiveMap(viewport.querySelector('img'), { ...source, onError: error => errorAt('#error', error) });
+  const controller = mountRoundMap(viewport, onPoint, image.detail);
   controls.querySelector('[data-map-zoom="in"]').onclick = () => controller.zoom(1.5);
   controls.querySelector('[data-map-zoom="out"]').onclick = () => controller.zoom(1 / 1.5);
-  return controller;
+  return { destroy() { controller.destroy(); image.destroy(); } };
 }
 
 function home() {
@@ -298,7 +300,6 @@ function renderRound() {
     </section>`;
   bindRoomActions();
   loadRoundImage(app.querySelector('.round-photo'), location.image, images);
-  loadRoundImage(app.querySelector('.round-map-surface img'), room.map, images);
   const panel = app.querySelector('.round-map-panel');
   const expand = app.querySelector('#expand-map');
   function labelToggle() {
@@ -318,7 +319,7 @@ function renderRound() {
     app.querySelector('#local-marker').innerHTML = markerAt(point, 'guess-marker');
     app.querySelector('#guess').disabled = false;
     playSound('pin');
-  });
+  }, { path: room.map, sizes: room.mapSizes, headers: { Authorization: 'Bearer ' + stored.player } });
   if (playing && !submitted) app.querySelector('#guess').onclick = () => roomAction('guess', guess);
   updateTimer();
 }
@@ -439,7 +440,7 @@ async function admin() {
     <div class="left-column">
       <section class="panel map-panel">
         <div class="panel-head"><h2>${svg('map')} Standort markieren</h2></div>
-        ${content.map ? interactiveMap('admin-map', '<div id="admin-marker"></div>', content.map) : '<div class="map-empty">Lade zuerst eine Spielkarte hoch.</div>'}
+        ${content.map ? interactiveMap('admin-map', '<div id="admin-marker"></div>') : '<div class="map-empty">Lade zuerst eine Spielkarte hoch.</div>'}
         ${content.map ? '<p class="map-tip" id="coordinates" aria-live="polite">Ziehe zum Verschieben, zoome und tippe auf den Standort.</p>' : ''}
       </section>
       <section class="panel lobby-panel"><h2>Gespeicherte Orte</h2>
@@ -457,6 +458,7 @@ async function admin() {
         <h2>Spielkarte importieren</h2>
         <label for="map-file">Kartendatei</label><input id="map-file" type="file" ${accept} required>
         <button class="secondary wide">Karte speichern</button>
+        ${content.map && !content.mapSizes.length ? '<button id="optimize-map" type="button" class="secondary wide">Vorhandene Karte optimieren</button>' : ''}
       </form>
       <section class="panel lobby-panel">
         <h2>Statistiken</h2>
@@ -473,7 +475,7 @@ async function admin() {
       app.querySelector('#admin-marker').innerHTML = markerAt(point, 'guess-marker');
       app.querySelector('#save-place').disabled = false;
       app.querySelector('#coordinates').textContent = 'Position: ' + (point.x * 100).toFixed(1) + ' % / ' + (point.y * 100).toFixed(1) + ' %';
-    });
+    }, { path: content.map, sizes: content.mapSizes });
   }
   const change = async (endpoint, payload) => {
     if (actionPending) return;
@@ -489,9 +491,49 @@ async function admin() {
       return { ...selectedPoint, name: document.querySelector('#place-name').value, image: await fileData(document.querySelector('#photo').files[0]) };
     });
   };
-  document.querySelector('#replace-map').onsubmit = event => {
+  const mapForm = app.querySelector('#replace-map');
+  const optimize = app.querySelector('#optimize-map');
+  async function saveOptimizedMap(source, upload) {
+    if (actionPending) return;
+    actionPending = true;
+    const button = upload ? mapForm.querySelector('button') : optimize;
+    const label = button.textContent;
+    button.disabled = true;
+    button.textContent = 'Karte wird optimiert …';
+    try {
+      const variants = await makeMapVariants(source);
+      const map = upload ? (await api('admin/map', { image: await fileData(source) })).map : content.map;
+      try {
+        await api('admin/map-variants', { map, variants });
+      } catch (error) {
+        if (upload) await admin();
+        throw error;
+      }
+      await admin();
+    } catch (error) {
+      errorAt('#error', error);
+    } finally {
+      button.disabled = false;
+      button.textContent = label;
+      actionPending = false;
+    }
+  }
+  mapForm.onsubmit = event => {
     event.preventDefault();
-    change('map', async () => ({ image: await fileData(document.querySelector('#map-file').files[0]) }));
+    const file = mapForm.querySelector('#map-file').files[0];
+    if (!file || file.size > 10 * 1024 * 1024) {
+      errorAt('#error', new Error('Bitte wähle ein Kartenbild mit höchstens 10 MB.'));
+      return;
+    }
+    saveOptimizedMap(file, true);
+  };
+  if (optimize) optimize.onclick = () => {
+    const original = app.querySelector('#admin-map img');
+    if (!original.naturalWidth) {
+      errorAt('#error', new Error('Warte, bis die Karte geladen ist.'));
+      return;
+    }
+    saveOptimizedMap(original, false);
   };
   document.querySelectorAll('[data-delete]').forEach(btn => btn.onclick = () => {
     if (confirm('Diesen Standort löschen?')) change('delete', () => ({ id: btn.dataset.delete }));
