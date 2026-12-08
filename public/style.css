@@ -154,7 +154,8 @@ th { color: var(--muted); }
 .icon-button:hover { background: #34284d; color: #d7c8ff; }
 #sound-toggle[aria-pressed="false"] { color: var(--muted); }
 .landing { position: relative; isolation: isolate; display: flex; align-items: center; min-height: min(660px, calc(100svh - 160px)); margin-top: 40px; background: #111621; }
-.landing-map { position: absolute; z-index: -2; inset: 0 0 0 auto; display: block; width: 73%; height: 100%; object-fit: contain; object-position: center; }
+.landing-map { position: absolute; z-index: -2; inset: 0 0 0 auto; display: flex; align-items: center; justify-content: center; width: 73%; height: 100%; }
+.landing-map img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; mask-image: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent), linear-gradient(0deg, transparent, #000 9%, #000 91%, transparent); mask-composite: intersect; }
 .landing::after { position: absolute; inset: 0; z-index: -1; content: ''; background: linear-gradient(90deg, #15141f 5%, #15141ff2 30%, #15141f38 66%, transparent); }
 .landing-content { max-width: 575px; padding: 45px clamp(22px, 5vw, 66px); }
 .landing h1 { font-size: clamp(42px, 5.3vw, 67px); }
@@ -221,7 +222,7 @@ th { color: var(--muted); }
 }
 @media (max-width: 640px) {
   .landing { align-items: start; margin-top: 19px; min-height: 570px; }
-  .landing-map { inset: auto 0 0; width: 100%; height: 68%; object-position: center bottom; }
+  .landing-map { inset: auto 0 0; width: 100%; height: 68%; align-items: flex-end; }
   .landing::after { background: linear-gradient(180deg, #15141f 22%, #15141fe0 42%, #15141f22 76%, transparent); }
   .landing-content { padding: 26px 19px; }
   .round-hud { inset: 63px auto auto 9px; }
@@ -235,3 +236,8 @@ th { color: var(--muted); }
   .round-result.is-victory { animation: none; }
   .confetti { display: none; }
 }
+
+.player-actions { display: flex; align-items: center; gap: 7px; color: var(--violet); white-space: nowrap; }
+.kick-player { width: 27px; height: 27px; }
+.kick-player svg { width: 14px; height: 14px; }
+.kick-player:hover { border-color: #b97687; color: #ffd1db; }

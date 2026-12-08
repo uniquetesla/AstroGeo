@@ -27,6 +27,8 @@ Der Host erstellt eine Lobby und teilt den vierstelligen Code. 1v1 startet mit z
 
 Starte über **Lobby erstellen** und wähle anschließend deinen Spielmodus. Während der Runde liegt die Karte unten rechts über dem Standortfoto. Du kannst sie vergrößern, mit Mausrad oder Zwei-Finger-Geste zoomen und per Ziehen verschieben. Ein Klick oder Tipp auf die Karte setzt den Pin. Der Lautsprecher in der Navigation schaltet die Spieltöne ein oder aus.
 
+Der Host kann über die Spielerliste andere Spieler entfernen, auch während einer laufenden Partie. Entfernte Spieler werden zur Startseite zurückgeleitet. Solange die Lobby noch auf den Spielstart wartet, können sie mit dem Raumcode erneut beitreten.
+
 Eine Partie enthält bis zu fünf zufällig ausgewählte, unterschiedliche Orte aus der Standortliste. Ohne eigene Orte gibt es eine Demo-Runde. Pro Runde stehen 60 Sekunden zur Verfügung. Ein exakter Tipp ergibt 5.000 Punkte. In 2v2 werden die Punkte pro Team addiert. Gleichstände auf dem ersten Platz werden als Siege für alle Erstplatzierten gewertet.
 
 ## Betrieb auf eigener Domain

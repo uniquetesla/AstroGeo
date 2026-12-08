@@ -21,7 +21,9 @@ export function mountRoundMap(viewport, onPoint) {
     const overflowY = height * scale - viewportHeight;
     x = overflowX > 0 ? clamp(x, -overflowX, 0) : -overflowX / 2;
     y = overflowY > 0 ? clamp(y, -overflowY, 0) : -overflowY / 2;
-    surface.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+    surface.style.width = width * scale + 'px';
+    surface.style.height = height * scale + 'px';
+    surface.style.transform = `translate(${x}px, ${y}px)`;
   }
   function resize() {
     if (!image.naturalWidth) return;
@@ -32,8 +34,6 @@ export function mountRoundMap(viewport, onPoint) {
     const fit = Math.min(viewportWidth / image.naturalWidth, viewportHeight / image.naturalHeight);
     width = fit * image.naturalWidth;
     height = fit * image.naturalHeight;
-    surface.style.width = width + 'px';
-    surface.style.height = height + 'px';
     x = viewportWidth / 2 - centerX * width * scale;
     y = viewportHeight / 2 - centerY * height * scale;
     draw();
