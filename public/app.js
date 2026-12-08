@@ -31,13 +31,12 @@ const number = value => Number(value).toLocaleString('de-DE');
 let selected = '1v1';
 let room;
 let guess;
-let zoom = 1;
 let mapSource = null;
-let scroll = [0, 0];
 let actionPending = false;
 let generation = 0;
 let stored;
 let roundMap;
+let adminMap;
 let roundImages;
 let mapExpanded = false;
 let lastSecond;
@@ -66,50 +65,26 @@ const errorAt = (target, error) => {
   const node = document.querySelector(target);
   if (node) node.textContent = error?.message || '';
 };
-const map = (source, marker, answer, others = []) => source ? `
-  <div class="map-frame">
-    <div class="map-scroll">
-      <div class="map-image" style="width:${zoom * 100}%">
-        <img src="${safe(source)}" alt="Karte des Spielgebiets" draggable="false">
-        ${marker ? markerAt(marker, 'guess-marker') : ''}
-        ${answer ? markerAt(answer, 'answer-marker') : ''}
-        ${others.map(p => markerAt(p.guess, 'other-marker', p.name)).join('')}
-      </div>
-    </div>
-    <div class="map-controls"><button type="button" data-zoom="in" aria-label="Karte vergrößern">${svg('plus')}</button><button type="button" data-zoom="out" aria-label="Karte verkleinern">${svg('minus')}</button></div>
-  </div>` : '<p class="map-tip">Noch keine Spielkarte hinterlegt.</p>';
 const markerAt = (p, cls, label = '') => '<span title="' + safe(label) + '" class="marker ' + cls + '" style="left:' + p.x * 100 + '%;top:' + p.y * 100 + '%">' + svg('pin') + '</span>';
 
-function mapEvents(onPoint, fit = false) {
-  const image = document.querySelector('.map-image');
-  const scroller = document.querySelector('.map-scroll');
-  if (!image) return;
-  const sizeImage = () => {
-    image.style.width = fit ? Math.min(scroller.clientWidth, 380) * zoom + 'px' : zoom * 100 + '%';
-  };
-  if (fit) {
-    sizeImage();
-    new ResizeObserver((_, observer) => {
-      if (image.isConnected) sizeImage();
-      else observer.disconnect();
-    }).observe(scroller);
-  }
-  scroller.scrollLeft = scroll[0];
-  scroller.scrollTop = scroll[1];
-  scroller.addEventListener('scroll', () => { scroll = [scroller.scrollLeft, scroller.scrollTop]; });
-  if (onPoint) image.addEventListener('click', event => {
-    const rect = image.getBoundingClientRect();
-    onPoint({ x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height });
-  });
-  document.querySelectorAll('[data-zoom]').forEach(btn => btn.addEventListener('click', () => {
-    const previous = zoom;
-    zoom = Math.max(1, Math.min(3, zoom + (btn.dataset.zoom === 'in' ? .5 : -.5)));
-    const x = (scroller.scrollLeft + scroller.clientWidth / 2) * zoom / previous - scroller.clientWidth / 2;
-    const y = (scroller.scrollTop + scroller.clientHeight / 2) * zoom / previous - scroller.clientHeight / 2;
-    sizeImage();
-    scroller.scrollLeft = x;
-    scroller.scrollTop = y;
-  }));
+function interactiveMap(id, markers, source) {
+  return `<div class="interactive-map">
+    <div id="${id}" class="map-viewport" tabindex="0" role="region" aria-label="Interaktive Karte. Mit Pfeiltasten verschieben, mit Plus und Minus zoomen, mit Enter einen Pin setzen.">
+      <div class="round-map-surface"><img ${source ? 'src="' + safe(source) + '"' : ''} alt="Karte des Spielgebiets" draggable="false">${markers}</div>
+    </div>
+    <div class="map-controls">
+      <button type="button" data-map-zoom="in" aria-label="Hineinzoomen">${svg('plus')}</button>
+      <button type="button" data-map-zoom="out" aria-label="Herauszoomen">${svg('minus')}</button>
+    </div>
+  </div>`;
+}
+function bindMap(id, onPoint) {
+  const viewport = app.querySelector('#' + id);
+  const controls = viewport.parentElement;
+  const controller = mountRoundMap(viewport, onPoint);
+  controls.querySelector('[data-map-zoom="in"]').onclick = () => controller.zoom(1.5);
+  controls.querySelector('[data-map-zoom="out"]').onclick = () => controller.zoom(1 / 1.5);
+  return controller;
 }
 
 function home() {
@@ -181,8 +156,6 @@ async function enter(action, data) {
     sessionStorage.setItem('astroRoom', JSON.stringify(stored));
     generation++;
     guess = null;
-    zoom = 1;
-    scroll = [0, 0];
     room = next;
     renderRoom();
   } catch (error) { errorAt(app.querySelector('dialog[open]') ? '#dialog-error' : '#error', error); }
@@ -318,15 +291,8 @@ function renderRound() {
       ${result?.won ? confetti() : ''}
       <aside class="round-map-panel panel ${mapExpanded ? 'expanded' : ''}" aria-label="Kartenbereich">
         <div class="round-map-heading"><h2>${svg('map')} Karte</h2><button class="icon-button" id="expand-map" type="button" aria-controls="round-map"></button></div>
-        <div class="round-map-body">
-          <div id="round-map" tabindex="0" role="region" aria-label="Interaktive Karte. Mit Pfeiltasten verschieben, mit Plus und Minus zoomen, mit Enter einen Tipp setzen.">
-            <div class="round-map-surface"><img alt="Karte des Spielgebiets" draggable="false">
-              <div id="local-marker">${localGuess ? markerAt(localGuess, 'guess-marker') : ''}</div>
-              ${playing ? '' : `${markerAt(location, 'answer-marker')}<div id="other-markers">${otherMarkers()}</div>`}
-            </div>
-          </div>
-          <div class="map-controls"><button type="button" id="zoom-plus" aria-label="Hineinzoomen">${svg('plus')}</button><button type="button" id="zoom-minus" aria-label="Herauszoomen">${svg('minus')}</button></div>
-        </div>
+        ${interactiveMap('round-map', `<div id="local-marker">${localGuess ? markerAt(localGuess, 'guess-marker') : ''}</div>
+          ${playing ? '' : `${markerAt(location, 'answer-marker')}<div id="other-markers">${otherMarkers()}</div>`}`)}
         <div class="round-map-footer">${roundControls()}<p class="error" id="error" role="status"></p></div>
       </aside>
     </section>`;
@@ -346,15 +312,13 @@ function renderRound() {
     labelToggle();
   };
   labelToggle();
-  roundMap = mountRoundMap(app.querySelector('#round-map'), point => {
+  roundMap = bindMap('round-map', point => {
     if (room.phase !== 'playing' || room.submitted || actionPending) return;
     guess = point;
     app.querySelector('#local-marker').innerHTML = markerAt(point, 'guess-marker');
     app.querySelector('#guess').disabled = false;
     playSound('pin');
   });
-  app.querySelector('#zoom-plus').onclick = () => roundMap.zoom(1.5);
-  app.querySelector('#zoom-minus').onclick = () => roundMap.zoom(1 / 1.5);
   if (playing && !submitted) app.querySelector('#guess').onclick = () => roomAction('guess', guess);
   updateTimer();
 }
@@ -412,8 +376,6 @@ async function roomAction(action, data = {}) {
     if (action === 'leave') {
       sessionStorage.removeItem('astroRoom');
       stored = room = guess = null;
-      zoom = 1;
-      scroll = [0, 0];
       mapExpanded = false;
       home();
     } else {
@@ -458,7 +420,10 @@ async function admin() {
   try { content = await api('admin/content'); } catch (error) {
     if (error.status !== 401) throw error;
   }
-  app.innerHTML = `<section class="intro"><div class="eyebrow">${svg('lock')} ADMINBEREICH</div><h1>AstroGeo <em>Setup</em></h1><p>Verwalte die Spielkarte und deine individuellen Standorte.</p></section>`;
+  adminMap?.destroy();
+  adminMap = null;
+  app.innerHTML = `<section class="intro page-intro"><div><div class="eyebrow">${svg('lock')} ADMINBEREICH</div><h1>AstroGeo <em>Setup</em></h1></div>
+    ${content ? '<button id="logout" type="button" class="secondary">Abmelden</button>' : ''}</section>`;
   if (!content) {
     app.insertAdjacentHTML('beforeend', `<form class="panel lobby-panel login" id="login"><h2>Admin-Login</h2><label for="password">Passwort</label><input id="password" type="password" autocomplete="current-password" required><button class="primary wide">Anmelden ${svg('arrow')}</button><p class="error" id="error" role="status"></p></form>`);
     document.querySelector('#login').onsubmit = async event => {
@@ -468,29 +433,48 @@ async function admin() {
     };
     return;
   }
-  guess = null;
-  zoom = 1;
-  scroll = [0, 0];
+  let selectedPoint;
   const accept = 'accept="image/png,image/jpeg,image/webp"';
-  app.insertAdjacentHTML('beforeend', `<div class="dashboard">
-    <div class="left-column"><section class="panel map-panel"><div class="panel-head"><h2>${svg('map')} Standort markieren</h2></div><div id="admin-map">${map(content.map)}</div><p class="map-tip" id="coordinates">Klicke auf die Karte, um die Position zu verknüpfen.</p></section>
-    <section class="panel lobby-panel"><h2>Gespeicherte Orte</h2><ul class="players">${content.locations.map(place => `<li><span><strong>${safe(place.name)}</strong><small>${(place.x * 100).toFixed(1)} % / ${(place.y * 100).toFixed(1)} %</small></span><button class="secondary" data-delete="${safe(place.id)}">Löschen</button></li>`).join('') || '<li>Keine Orte gespeichert.</li>'}</ul></section></div>
-    <aside class="right-column"><section class="panel lobby-panel"><form id="place"><h2>Neuer Standort</h2><label for="place-name">Name</label><input id="place-name" maxlength="80" required><label for="photo">Standortfoto</label><input id="photo" type="file" ${accept} required><button class="primary wide" ${content.map ? '' : 'disabled'}>Ort speichern</button></form>
-    <form id="replace-map"><div class="divider"></div><h2>Spielkarte importieren</h2><label for="map-file">Kartendatei</label><input id="map-file" type="file" ${accept} required><button class="secondary wide">Karte speichern</button></form>
-    <p class="error" id="error" role="status"></p><button id="logout" class="secondary wide">Abmelden</button></section>
-    <section class="panel lobby-panel"><h2>Statistiken</h2>
-      <p class="subtle">Löscht die gespeicherten Ergebnisse abgeschlossener Partien.</p>
-      <button id="reset-stats" class="secondary wide" type="button">Statistiken zurücksetzen</button>
-      <p class="subtle" id="reset-status" role="status" hidden></p>
-    </section></aside>
+  app.insertAdjacentHTML('beforeend', `<div class="dashboard admin-dashboard">
+    <div class="left-column">
+      <section class="panel map-panel">
+        <div class="panel-head"><h2>${svg('map')} Standort markieren</h2></div>
+        ${content.map ? interactiveMap('admin-map', '<div id="admin-marker"></div>', content.map) : '<div class="map-empty">Lade zuerst eine Spielkarte hoch.</div>'}
+        ${content.map ? '<p class="map-tip" id="coordinates" aria-live="polite">Ziehe zum Verschieben, zoome und tippe auf den Standort.</p>' : ''}
+      </section>
+      <section class="panel lobby-panel"><h2>Gespeicherte Orte</h2>
+        <ul class="players">${content.locations.map(place => `<li><span><strong>${safe(place.name)}</strong><small>${(place.x * 100).toFixed(1)} % / ${(place.y * 100).toFixed(1)} %</small></span><button class="secondary" data-delete="${safe(place.id)}">Löschen</button></li>`).join('') || '<li>Keine Orte gespeichert.</li>'}</ul>
+      </section>
+    </div>
+    <aside class="right-column">
+      <form class="panel lobby-panel" id="place">
+        <h2>Neuer Standort</h2>
+        <label for="place-name">Name</label><input id="place-name" maxlength="80" required>
+        <label for="photo">Standortfoto</label><input id="photo" type="file" ${accept} required>
+        <button id="save-place" class="primary wide" disabled>Ort speichern</button>
+      </form>
+      <form class="panel lobby-panel" id="replace-map">
+        <h2>Spielkarte importieren</h2>
+        <label for="map-file">Kartendatei</label><input id="map-file" type="file" ${accept} required>
+        <button class="secondary wide">Karte speichern</button>
+      </form>
+      <section class="panel lobby-panel">
+        <h2>Statistiken</h2>
+        <p class="subtle">Löscht die gespeicherten Ergebnisse abgeschlossener Partien.</p>
+        <button id="reset-stats" class="secondary danger wide" type="button">Statistiken zurücksetzen</button>
+        <p class="subtle" id="reset-status" role="status" hidden></p>
+      </section>
+    </aside>
+    <p class="error admin-error" id="error" role="status"></p>
   </div>`);
-  const select = p => {
-    guess = p;
-    document.querySelector('#admin-map').innerHTML = map(content.map, guess);
-    mapEvents(select, true);
-    document.querySelector('#coordinates').textContent = 'Position: ' + (p.x * 100).toFixed(1) + ' % / ' + (p.y * 100).toFixed(1) + ' %';
-  };
-  mapEvents(select, true);
+  if (content.map) {
+    adminMap = bindMap('admin-map', point => {
+      selectedPoint = point;
+      app.querySelector('#admin-marker').innerHTML = markerAt(point, 'guess-marker');
+      app.querySelector('#save-place').disabled = false;
+      app.querySelector('#coordinates').textContent = 'Position: ' + (point.x * 100).toFixed(1) + ' % / ' + (point.y * 100).toFixed(1) + ' %';
+    });
+  }
   const change = async (endpoint, payload) => {
     if (actionPending) return;
     actionPending = true;
@@ -501,8 +485,8 @@ async function admin() {
   document.querySelector('#place').onsubmit = event => {
     event.preventDefault();
     change('location', async () => {
-      if (!guess) throw new Error('Markiere zuerst den Standort auf der Karte.');
-      return { ...guess, name: document.querySelector('#place-name').value, image: await fileData(document.querySelector('#photo').files[0]) };
+      if (!selectedPoint) throw new Error('Markiere zuerst den Standort auf der Karte.');
+      return { ...selectedPoint, name: document.querySelector('#place-name').value, image: await fileData(document.querySelector('#photo').files[0]) };
     });
   };
   document.querySelector('#replace-map').onsubmit = event => {
@@ -534,24 +518,27 @@ async function admin() {
 }
 
 async function stats() {
-  let data;
-  try { data = await api('stats'); } catch (error) {
-    if (error.status !== 401) throw error;
-    app.innerHTML = '<section class="intro"><h1>Spieler<em>statistiken</em></h1><p>Die Statistiken sind dem Adminbereich vorbehalten.</p></section><a class="primary" href="/setup">Zum Admin-Login</a>';
-    return;
-  }
-  const { totals, leaders } = data;
-  app.innerHTML = `<section class="intro"><div class="eyebrow">${svg('chart')} COMMUNITY</div><h1>Spieler<em>statistiken</em></h1><p>Ergebnisse aus abgeschlossenen Partien.</p></section>
-    <div class="stat-grid">${[['Partien', totals.games, 'gamepad'], ['Spielteilnahmen', totals.entries, 'users'], ['Punkterekord', totals.record, 'trophy']].map(([label, amount, icon]) => `<div class="panel stat"><div class="square">${svg(icon)}</div><strong>${number(amount)}</strong><span>${label}</span></div>`).join('')}</div>
-    <section class="panel lobby-panel"><h2>Bestenliste</h2>${leaders.length ? `<table><thead><tr><th>Spieler</th><th>Modus</th><th>Punkte</th><th>Ergebnis</th></tr></thead><tbody>${leaders.map(row => `<tr><td>${safe(row.name)}</td><td>${safe(modes[row.mode][0])}</td><td>${number(row.score)}</td><td>${row.won ? 'Sieg' : 'Teilnahme'}</td></tr>`).join('')}</tbody></table>` : '<p class="subtle">Hier erscheinen die Ergebnisse nach der ersten abgeschlossenen Partie.</p>'}</section>`;
+  const { totals, leaders } = await api('stats');
+  app.innerHTML = `<section class="intro page-intro"><div><div class="eyebrow">${svg('chart')} COMMUNITY</div><h1>Spieler<em>statistiken</em></h1><p>Ergebnisse aus abgeschlossenen Partien.</p></div></section>
+    <div class="stat-grid">${[['Partien', totals.games, 'gamepad'], ['Spielteilnahmen', totals.entries, 'users'], ['Punkterekord', totals.record, 'trophy']].map(([label, amount, icon]) => `<div class="panel stat"><div class="square">${svg(icon)}</div><div><span>${label}</span><strong>${number(amount)}</strong></div></div>`).join('')}</div>
+    <section class="panel leaderboard">
+      <div class="panel-head"><h2>${svg('trophy')} Bestenliste</h2></div>
+      ${leaders.length ? `<table>
+        <thead><tr><th scope="col">Platz</th><th scope="col">Spieler</th><th scope="col">Modus</th><th scope="col">Punkte</th><th scope="col">Ergebnis</th></tr></thead>
+        <tbody>${leaders.map((row, i) => `<tr><td class="rank">${i + 1}</td><th scope="row">${safe(row.name)}</th><td>${safe(modes[row.mode]?.[0] || row.mode)}</td><td class="score">${number(row.score)}</td><td><span class="result-label ${row.won ? 'win' : ''}">${row.won ? 'Sieg' : 'Teilnahme'}</span></td></tr>`).join('')}</tbody>
+      </table>` : `<div class="leaderboard-empty">${svg('trophy')}<p>Hier erscheinen die Ergebnisse nach der ersten abgeschlossenen Partie.</p><a class="primary" href="/">Jetzt spielen ${svg('arrow')}</a></div>`}
+    </section>`;
 }
+
 try {
   if (locationPath === '/setup') await admin();
   else if (locationPath === '/statistiken') {
     document.querySelector('#nav-stats').classList.add('active');
+    document.querySelector('#nav-stats').setAttribute('aria-current', 'page');
     await stats();
   } else {
     document.querySelector('#nav-play').classList.add('active');
+    document.querySelector('#nav-play').setAttribute('aria-current', 'page');
     home();
     api('meta').then(meta => {
       mapSource = meta.map;

@@ -125,14 +125,15 @@ async function api(req, res, path) {
     login(req, res, password, clearAttempts);
     return send(res, 200, { ok: true });
   }
-  if (path === '/api/stats' || path.startsWith('/api/admin/')) {
+  if (path === '/api/stats' && get) {
+    limit(req, res, 'stats', 120, 60_000);
+    const totals = db.prepare('SELECT COUNT(DISTINCT match) AS games, COUNT(*) AS entries, COALESCE(MAX(score), 0) AS record FROM results').get();
+    const leaders = db.prepare('SELECT name, mode, score, won FROM results ORDER BY score DESC, played DESC, match, player LIMIT 20').all();
+    return send(res, 200, { totals, leaders });
+  }
+  if (path.startsWith('/api/admin/')) {
     if (!isAdmin(req)) throw fail(401, 'Bitte melde dich an.');
     limit(req, res, 'admin', 120, 60_000);
-    if (path === '/api/stats' && get) {
-      const totals = db.prepare('SELECT COUNT(DISTINCT match) AS games, COUNT(*) AS entries, COALESCE(MAX(score), 0) AS record FROM results').get();
-      const leaders = db.prepare('SELECT name, mode, score, won FROM results ORDER BY score DESC, played DESC LIMIT 20').all();
-      return send(res, 200, { totals, leaders });
-    }
     const upload = path === '/api/admin/map' || path === '/api/admin/location';
     const body = post ? await input(req, upload ? 14 * 1024 * 1024 : 4096) : {};
     if (path === '/api/admin/logout' && post) {
@@ -285,7 +286,7 @@ const server = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_00
       limit(req, res, 'round-media', 120, 60_000, session);
       return sendImage(req, res, route[3] === 'map' ? room.map : room.rounds[room.round].image);
     }
-    if (path === '/setup' || path === '/statistiken') {
+    if (path === '/setup') {
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Robots-Tag', 'noindex, nofollow');
     }
