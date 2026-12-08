@@ -39,6 +39,8 @@ const locations = () => db.prepare('SELECT * FROM locations').all();
 const rooms = new Map();
 const limits = { '1v1': [2, 2], '2v2': [4, 4], free4all: [1, 20] };
 const roundTimes = [30, 60, 90, 120];
+const maxPreloadTime = 12_000;
+const countdownTime = 3_000;
 const countLocations = db.prepare('SELECT COUNT(*) AS count FROM locations');
 const availableRounds = () => Math.min(20, countLocations.get().count);
 const send = (res, status, value) => {
@@ -86,7 +88,7 @@ function state(room, player) {
   const location = room.rounds?.[room.round];
   return { code: room.code, mode: room.mode, phase: room.phase, host: room.host === player.id,
     map: location ? roundMedia(room, 'map') : null, mapSizes: location ? mapSizes(room.map) : [], tileLevels: location ? tileLevels(room.map) : [], round: room.round + 1, total: room.rounds?.length || 0,
-    deadline: room.deadline, me: player.id, submitted: !!player.guess,
+    serverNow: Date.now(), startsAt: room.startsAt, deadline: room.deadline, me: player.id, submitted: !!player.guess,
     settings: { roundCount: room.roundCount, roundTime: room.roundTime, availableRounds: room.phase === 'lobby' ? availableRounds() : undefined },
     players: room.players.map(({ id, name, score, team, guess, roundScore }) => ({
       id, name, score, team, submitted: !!guess, roundScore,
@@ -94,14 +96,15 @@ function state(room, player) {
     })),
     location: location && {
       image: roundMedia(room, 'photo'),
-      ...(room.phase === 'playing' ? {} : { name: location.name, x: location.x, y: location.y })
+      ...(room.phase === 'reveal' || room.phase === 'finished' ? { name: location.name, x: location.x, y: location.y } : {})
     }
   };
 }
 function begin(room) {
-  room.phase = 'playing';
-  room.deadline = Date.now() + room.roundTime * 1000;
-  room.players.forEach(p => { p.guess = null; p.roundScore = 0; });
+  room.phase = 'preparing';
+  room.preloadUntil = Date.now() + maxPreloadTime;
+  room.startsAt = room.deadline = null;
+  room.players.forEach(p => { p.ready = false; p.guess = null; p.roundScore = 0; });
 }
 function settle(room) {
   if (room.phase !== 'playing') return;
@@ -124,17 +127,26 @@ function settle(room) {
   }
   room.players.forEach((p, i) => { p.roundScore = scores[i]; p.score += scores[i]; });
   room.phase = finalRound ? 'finished' : 'reveal';
-  room.deadline = null;
+  room.startsAt = room.deadline = null;
+}
+function advanceRound(room, now = Date.now()) {
+  if (room.phase === 'preparing' && (now >= room.preloadUntil || room.players.every(p => p.left || p.ready))) {
+    room.phase = 'countdown';
+    room.startsAt = now + countdownTime;
+    room.deadline = room.startsAt + room.roundTime * 1000;
+  }
+  if (room.phase === 'countdown' && now >= room.startsAt) room.phase = 'playing';
+  if (room.phase === 'playing' && (now >= room.deadline || room.players.every(p => p.left || p.guess))) settle(room);
 }
 setInterval(() => {
   const now = Date.now();
   for (const [code, room] of rooms) {
     if (now - room.updated > 12 * 60 * 60 * 1000) rooms.delete(code);
-    else if (room.phase === 'playing' && now >= room.deadline) {
-      try { settle(room); } catch (error) { console.error(error); }
+    else {
+      try { advanceRound(room, now); } catch (error) { console.error(error); }
     }
   }
-}, 1000).unref();
+}, 250).unref();
 
 async function api(req, res, path) {
   const post = req.method === 'POST';
@@ -286,7 +298,7 @@ async function api(req, res, path) {
   const player = member(room, body.player);
   if (!player) throw fail(403, 'Du bist kein Mitglied dieser Lobby.');
   limit(req, res, 'member', 120, 60_000, player.session);
-  if (room.phase === 'playing' && Date.now() >= room.deadline) settle(room);
+  advanceRound(room);
   if (path === '/api/room/settings') {
     if (room.host !== player.id) throw fail(403, 'Nur der Host kann die Lobby-Einstellungen ändern.');
     if (room.phase !== 'lobby') throw fail(409, 'Die Partie hat bereits begonnen.');
@@ -313,10 +325,16 @@ async function api(req, res, path) {
     room.map = map;
     room.rounds = Array.from({ length: room.roundCount }, () => pool.splice(randomInt(pool.length), 1)[0]);
     begin(room);
+  } else if (path === '/api/room/ready') {
+    if (body.round !== room.round + 1 || !['preparing', 'countdown', 'playing'].includes(room.phase)) throw fail(409, 'Diese Runde ist nicht mehr aktuell.');
+    player.ready = true;
+    advanceRound(room);
   } else if (path === '/api/room/guess') {
-    if (room.phase !== 'playing' || player.guess || !point(body)) throw fail(409, 'Dieser Tipp kann nicht abgegeben werden.');
+    if (room.phase !== 'playing' || (body.round !== undefined && body.round !== room.round + 1) || player.guess || !point(body)) {
+      throw fail(409, 'Dieser Tipp kann nicht abgegeben werden.');
+    }
     player.guess = { x: body.x, y: body.y };
-    if (room.players.every(p => p.guess || p.left)) settle(room);
+    advanceRound(room);
   } else if (path === '/api/room/next') {
     if (room.host !== player.id || room.phase !== 'reveal') throw fail(403, 'Nur der Host kann die nächste Runde starten.');
     room.round++;
@@ -328,7 +346,7 @@ async function api(req, res, path) {
     if (!target || target === player) throw fail(400, 'Wähle einen anderen Spieler aus dieser Lobby.');
     room.players = room.players.filter(p => p !== target);
     room.kicked.add(target.session);
-    if (room.phase === 'playing' && room.players.every(p => p.guess || p.left)) settle(room);
+    advanceRound(room);
   } else if (path === '/api/room/leave') {
     if (room.phase === 'lobby') room.players = room.players.filter(p => p.id !== player.id);
     else player.left = true;
@@ -336,7 +354,7 @@ async function api(req, res, path) {
     if (!remaining.length) rooms.delete(room.code);
     else {
       if (room.host === player.id) room.host = remaining[0].id;
-      if (room.phase === 'playing' && remaining.every(p => p.guess)) settle(room);
+      advanceRound(room);
     }
     return send(res, 200, { ok: true });
   } else if (path !== '/api/room/state') throw fail(404, 'Unbekannte Aktion.');
