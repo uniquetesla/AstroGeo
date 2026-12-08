@@ -1,0 +1,257 @@
+import http from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
+import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { readFile, mkdir } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+
+const root = new URL('./', import.meta.url);
+const data = process.env.DATA_DIR || fileURLToPath(new URL("./data/", root));
+await mkdir(data, { recursive: true });
+const db = new DatabaseSync(data + '/astrogeo.sqlite');
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  CREATE TABLE IF NOT EXISTS images (id TEXT PRIMARY KEY, mime TEXT, bytes BLOB);
+  CREATE TABLE IF NOT EXISTS locations (id TEXT PRIMARY KEY, name TEXT, x REAL, y REAL, image TEXT);
+  CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT);
+  CREATE TABLE IF NOT EXISTS results (match TEXT, player TEXT, name TEXT, mode TEXT,
+    score INTEGER, won INTEGER, played TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (match, player));
+`);
+const getMap = () => db.prepare("SELECT value FROM config WHERE key='map'").get()?.value || '/map.webp';
+const locations = () => db.prepare('SELECT * FROM locations').all();
+const demo = [{ id: 'demo', name: 'Westküste', x: .53, y: .69, image: '/scene.webp' }];
+const token = () => randomBytes(24).toString('hex');
+const rooms = new Map();
+const admins = new Map();
+const attempts = new Map();
+const limits = { '1v1': [2, 2], '2v2': [4, 4], free4all: [1, 20] };
+const adminPassword = process.env.ADMIN_PASSWORD || '';
+const hash = (value) => createHash('sha256').update(value).digest();
+const secure = process.env.COOKIE_SECURE === '1' ? '; Secure' : '';
+const cookie = (req, key) => req.headers.cookie?.split('; ').find(item => item.startsWith(key + '='))?.slice(key.length + 1);
+const send = (res, status, value) => {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(value));
+};
+const fail = (status, message) => Object.assign(new Error(message), { status });
+const point = (body) => ['x', 'y'].every(key => typeof body[key] === 'number' && body[key] >= 0 && body[key] <= 1);
+const clean = (value, max) => typeof value === 'string' ? value.trim().slice(0, max) : '';
+async function input(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 14 * 1024 * 1024) throw fail(413, 'Die Datei ist zu groß.');
+    chunks.push(chunk);
+  }
+  try {
+    const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error();
+    return body;
+  } catch { throw fail(400, 'Ungültige Eingabe.'); }
+}
+function imageUpload(value) {
+  const match = typeof value === 'string' && /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(value);
+  if (!match) throw fail(400, 'Bitte lade eine PNG-, JPG- oder WebP-Datei hoch.');
+  const bytes = Buffer.from(match[2], 'base64');
+  const valid = {
+    png: bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a',
+    jpeg: bytes.subarray(0, 3).toString('hex') === 'ffd8ff',
+    webp: bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP'
+  };
+  if (!valid[match[1]] || bytes.length > 10 * 1024 * 1024) throw fail(400, 'Ungültiges Bild oder größer als 10 MB.');
+  const id = token();
+  db.prepare('INSERT INTO images VALUES (?, ?, ?)').run(id, 'image/' + match[1], bytes);
+  return '/media/' + id;
+}
+function state(room, player) {
+  const location = room.rounds?.[room.round];
+  return { code: room.code, mode: room.mode, phase: room.phase, host: room.host === player.id,
+    map: room.map || getMap(), round: room.round + 1, total: room.rounds?.length || 0,
+    deadline: room.deadline, me: player.id, submitted: !!player.guess,
+    players: room.players.map(({ id, name, score, team, guess, roundScore }) => ({
+      id, name, score, team, submitted: !!guess, roundScore,
+      guess: room.phase === 'reveal' || room.phase === 'finished' ? guess : undefined
+    })),
+    location: location && (room.phase === 'playing' ? { image: location.image } : location)
+  };
+}
+function begin(room) {
+  room.phase = 'playing';
+  room.deadline = Date.now() + 60_000;
+  room.players.forEach(p => { p.guess = null; p.roundScore = 0; });
+}
+function settle(room) {
+  if (room.phase !== 'playing') return;
+  const location = room.rounds[room.round];
+  const finalRound = room.round === room.rounds.length - 1;
+  const scores = room.players.map(p => p.guess ? Math.round(5000 * Math.exp(-5 * Math.hypot(p.guess.x - location.x, p.guess.y - location.y))) : 0);
+  if (finalRound) {
+    const totals = room.players.map((p, index) => p.score + scores[index]);
+    const ranking = room.mode === '2v2' ? room.players.map(p => room.players.reduce((sum, member, i) => sum + (member.team === p.team ? totals[i] : 0), 0)) : totals;
+    db.exec('BEGIN');
+    try {
+      const insert = db.prepare('INSERT INTO results (match, player, name, mode, score, won) VALUES (?, ?, ?, ?, ?, ?)');
+      room.players.forEach((p, i) => insert.run(room.id, p.id, p.name, room.mode, totals[i], Number(ranking[i] === Math.max(...ranking))));
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+  }
+  room.players.forEach((p, i) => { p.roundScore = scores[i]; p.score += scores[i]; });
+  room.phase = finalRound ? 'finished' : 'reveal';
+  room.deadline = null;
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [code, room] of rooms) {
+    if (now - room.updated > 12 * 60 * 60 * 1000) rooms.delete(code);
+    else if (room.phase === 'playing' && now >= room.deadline) {
+      try { settle(room); } catch (error) { console.error(error); }
+    }
+  }
+  for (const [key, expires] of admins) if (now >= expires) admins.delete(key);
+  for (const [key, entry] of attempts) if (now >= entry.until) attempts.delete(key);
+}, 1000).unref();
+
+async function api(req, res, path) {
+  const post = req.method === 'POST';
+  const get = req.method === 'GET';
+  if (!post && !get) throw fail(405, 'Methode nicht erlaubt.');
+  if (post && (!req.headers['content-type']?.startsWith('application/json') || req.headers['sec-fetch-site'] === 'cross-site')) throw fail(403, 'Anfrage abgelehnt.');
+  const body = post ? await input(req) : {};
+  if (path === '/api/meta' && get) return send(res, 200, { map: getMap(), configured: locations().length > 0 });
+  if (path === '/api/stats' && get) {
+    const totals = db.prepare('SELECT COUNT(DISTINCT match) AS games, COUNT(*) AS entries, COALESCE(MAX(score), 0) AS record FROM results').get();
+    const leaders = db.prepare('SELECT name, mode, score, won FROM results ORDER BY score DESC, played DESC LIMIT 20').all();
+    return send(res, 200, { totals, leaders });
+  }
+  if (path === '/api/admin/login' && post) {
+    if (!adminPassword || adminPassword.length < 16) throw fail(503, 'Setze ADMIN_PASSWORD mit mindestens 16 Zeichen auf dem Server.');
+    const ip = req.socket.remoteAddress;
+    const now = Date.now();
+    const last = attempts.get(ip);
+    const attempt = last?.until > now ? last : { count: 0, until: now + 15 * 60_000 };
+    if (attempt.count >= 5) throw fail(429, 'Zu viele Versuche. Bitte warte 15 Minuten.');
+    if (!timingSafeEqual(hash(typeof body.password === 'string' && body.password.length <= 1024 ? body.password : ''), hash(adminPassword))) {
+      attempt.count++;
+      attempts.set(ip, attempt);
+      throw fail(401, 'Falsches Passwort.');
+    }
+    attempts.delete(ip);
+    const session = token();
+    admins.set(session, now + 8 * 60 * 60_000);
+    res.setHeader('Set-Cookie', 'astro_admin=' + session + '; HttpOnly; SameSite=Strict; Path=/api/admin; Max-Age=28800' + secure);
+    return send(res, 200, { ok: true });
+  }
+  if (path.startsWith('/api/admin/')) {
+    const session = cookie(req, 'astro_admin');
+    if (!(admins.get(session) > Date.now())) throw fail(401, 'Bitte melde dich an.');
+    if (path === '/api/admin/logout' && post) {
+      admins.delete(session);
+      res.setHeader('Set-Cookie', 'astro_admin=; HttpOnly; SameSite=Strict; Path=/api/admin; Max-Age=0' + secure);
+      return send(res, 200, { ok: true });
+    }
+    if (path === '/api/admin/content' && get) return send(res, 200, { map: getMap(), locations: locations() });
+    if (path === '/api/admin/map' && post) {
+      if (locations().length) throw fail(409, 'Lösche zuerst die Orte, damit keine alten Koordinaten auf die neue Karte übertragen werden.');
+      const map = imageUpload(body.image);
+      db.prepare("INSERT INTO config VALUES ('map', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(map);
+      return send(res, 200, { map });
+    }
+    if (path === '/api/admin/location' && post) {
+      const name = clean(body.name, 80);
+      if (!name || !point(body)) throw fail(400, 'Gib einen Namen ein und markiere den Ort auf der Karte.');
+      const image = imageUpload(body.image);
+      db.prepare('INSERT INTO locations VALUES (?, ?, ?, ?, ?)').run(token(), name, body.x, body.y, image);
+      return send(res, 201, { ok: true });
+    }
+    if (path === '/api/admin/delete' && post) {
+      db.prepare('DELETE FROM locations WHERE id=?').run(clean(body.id, 48));
+      return send(res, 200, { ok: true });
+    }
+    throw fail(404, 'Unbekannte Aktion.');
+  }
+
+  let room = rooms.get(clean(body.code, 4).toUpperCase());
+  if (path === '/api/room/create' && post) {
+    if (!Object.hasOwn(limits, body.mode)) throw fail(400, 'Wähle einen Spielmodus.');
+    if (rooms.size >= 2000) throw fail(503, 'Derzeit sind alle Lobbyplätze belegt.');
+    let code;
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    do { code = Array.from({ length: 4 }, () => alphabet[randomInt(alphabet.length)]).join(''); } while (rooms.has(code));
+    room = { id: token(), code, mode: body.mode, phase: 'lobby', players: [], round: 0, updated: Date.now() };
+    rooms.set(code, room);
+  }
+  if (!room) throw fail(404, 'Dieser Raumcode wurde nicht gefunden.');
+  if (post && ['/api/room/create', '/api/room/join'].includes(path)) {
+    if (room.phase !== 'lobby') throw fail(409, 'Diese Partie hat bereits begonnen.');
+    if (room.players.length >= limits[room.mode][1]) throw fail(409, 'Diese Lobby ist voll.');
+    const player = { id: token(), name: clean(body.name, 24) || 'Spieler ' + (room.players.length + 1), score: 0, team: room.mode === '2v2' ? (room.players.filter(p => p.team === 1).length <= room.players.filter(p => p.team === 2).length ? 1 : 2) : null };
+    room.players.push(player);
+    room.host ||= player.id;
+    room.updated = Date.now();
+    return send(res, 200, state(room, player));
+  }
+  const player = room.players.find(p => p.id === body.player && !p.left);
+  if (!post || !player) throw fail(403, 'Du bist kein Mitglied dieser Lobby.');
+  if (room.phase === 'playing' && Date.now() >= room.deadline) settle(room);
+  if (path === '/api/room/start') {
+    if (room.host !== player.id || room.phase !== 'lobby') throw fail(403, 'Nur der Host kann die Partie starten.');
+    if (room.players.length < limits[room.mode][0]) throw fail(409, 'Es fehlen noch Spieler.');
+    const pool = locations();
+    room.map = pool.length ? getMap() : '/map.webp';
+    room.rounds = [];
+    while (pool.length && room.rounds.length < 5) room.rounds.push(pool.splice(randomInt(pool.length), 1)[0]);
+    if (!room.rounds.length) room.rounds = demo;
+    begin(room);
+  } else if (path === '/api/room/guess') {
+    if (room.phase !== 'playing' || player.guess || !point(body)) throw fail(409, 'Dieser Tipp kann nicht abgegeben werden.');
+    player.guess = { x: body.x, y: body.y };
+    if (room.players.every(p => p.guess || p.left)) settle(room);
+  } else if (path === '/api/room/next') {
+    if (room.host !== player.id || room.phase !== 'reveal') throw fail(403, 'Nur der Host kann die nächste Runde starten.');
+    room.round++;
+    begin(room);
+  } else if (path === '/api/room/leave') {
+    if (room.phase === 'lobby') room.players = room.players.filter(p => p.id !== player.id);
+    else player.left = true;
+    const remaining = room.players.filter(p => !p.left);
+    if (!remaining.length) rooms.delete(room.code);
+    else {
+      if (room.host === player.id) room.host = remaining[0].id;
+      if (room.phase === 'playing' && remaining.every(p => p.guess)) settle(room);
+    }
+    return send(res, 200, { ok: true });
+  } else if (path !== '/api/room/state') throw fail(404, 'Unbekannte Aktion.');
+  if (path !== '/api/room/state') room.updated = Date.now();
+  return send(res, 200, state(room, player));
+}
+
+const files = { '/': ['index.html', 'text/html'], '/setup': ['index.html', 'text/html'], '/statistiken': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/scene.webp': ['scene.webp', 'image/webp'], '/map.webp': ['map.webp', 'image/webp'] };
+const server = http.createServer(async (req, res) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
+  try {
+    const path = new URL(req.url, 'http://localhost').pathname;
+    if (path.startsWith('/api/')) {
+      res.setHeader('Cache-Control', 'no-store');
+      return await api(req, res, path);
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') throw fail(405, 'Methode nicht erlaubt.');
+    if (/^\/media\/[a-f0-9]{48}$/.test(path)) {
+      const image = db.prepare('SELECT mime, bytes FROM images WHERE id=?').get(path.slice(7));
+      if (!image) throw fail(404, 'Bild fehlt.');
+      res.writeHead(200, { 'Content-Type': image.mime, 'Cache-Control': 'public, max-age=86400' });
+      return res.end(req.method === 'HEAD' ? undefined : image.bytes);
+    }
+    if (!Object.hasOwn(files, path)) throw fail(404, 'Seite nicht gefunden.');
+    const [file, type] = files[path];
+    const bytes = await readFile(new URL('public/' + file, root));
+    res.writeHead(200, { 'Content-Type': type + (type.startsWith('text/') ? '; charset=utf-8' : '') });
+    res.end(req.method === 'HEAD' ? undefined : bytes);
+  } catch (error) {
+    if (!error.status) console.error(error);
+    if (!res.headersSent) send(res, error.status || 500, { error: error.status ? error.message : 'Interner Serverfehler.' });
+  }
+});
+server.listen(Number(process.env.PORT ?? 3000), process.env.HOST || '0.0.0.0', () => console.log('AstroGeo läuft auf Port ' + server.address().port));
