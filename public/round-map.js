@@ -1,4 +1,4 @@
-export function mountRoundMap(viewport, onPoint) {
+export function mountRoundMap(viewport, onPoint, onDetail) {
   const surface = viewport.querySelector('.round-map-surface');
   const image = surface.querySelector('img');
   const pointers = new Map();
@@ -24,6 +24,7 @@ export function mountRoundMap(viewport, onPoint) {
     surface.style.width = width * scale + 'px';
     surface.style.height = height * scale + 'px';
     surface.style.transform = `translate(${x}px, ${y}px)`;
+    if (width && height) onDetail(Math.max(width, height) * scale);
   }
   function resize() {
     if (!image.naturalWidth) return;
