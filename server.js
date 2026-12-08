@@ -261,8 +261,12 @@ async function api(req, res, path) {
   if (path === '/api/meta' && get) {
     limit(req, res, 'meta', 180, 60_000);
     const map = getMap();
-    const [preview] = mapSizes(map);
-    return send(res, 200, { map: map ? '/map-image' + (preview ? '?size=' + preview : '') : null });
+    const sizes = mapSizes(map);
+    const [preview] = sizes;
+    return send(res, 200, {
+      map: map ? '/map-image' + (preview ? '?size=' + preview : '') : null,
+      mapSizes: sizes, tileLevels: tileLevels(map)
+    });
   }
   if (!path.startsWith('/api/room/')) throw fail(404, 'Unbekannte Aktion.');
   if (!post) throw fail(405, 'Methode nicht erlaubt.');
@@ -394,8 +398,8 @@ const server = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_00
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') throw fail(405, 'Methode nicht erlaubt.');
     if (path === '/map-image') {
-      limit(req, res, 'map-image', 300, 60_000);
-      return sendImage(req, res, getMap(), size);
+      limit(req, res, tile === null ? 'map-image' : 'map-tiles', tile === null ? 300 : 600, 60_000);
+      return sendImage(req, res, getMap(), size, tile);
     }
     if (path.startsWith('/media/')) {
       res.setHeader('Cache-Control', 'no-store');

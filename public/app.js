@@ -32,7 +32,8 @@ const number = value => Number(value).toLocaleString('de-DE');
 let selected = '1v1';
 let room;
 let guess;
-let mapSource = null;
+let homeMapSource;
+let homeMap;
 let actionPending = false;
 let generation = 0;
 let stored;
@@ -95,22 +96,64 @@ function bindMap(id, onPoint, source) {
   return { centerOn: controller.centerOn, destroy() { controller.destroy(); image.destroy(); } };
 }
 
+function mountHomeMap() {
+  const viewport = app.querySelector('.landing-map');
+  if (!viewport || !homeMapSource?.map) return;
+  const image = viewport.querySelector('#home-map');
+  const surface = image.parentElement;
+  const controller = progressiveMap(image, {
+    path: homeMapSource.map, sizes: homeMapSource.mapSizes, tileLevels: homeMapSource.tileLevels,
+    onError: () => { viewport.hidden = true; }
+  });
+  const positionMap = () => {
+    if (!image.naturalWidth) return;
+    const viewportWidth = viewport.clientWidth;
+    const viewportHeight = viewport.clientHeight;
+    if (!viewportWidth || !viewportHeight) return;
+    const scale = Math.max(viewportWidth / image.naturalWidth, viewportHeight / image.naturalHeight);
+    const width = image.naturalWidth * scale;
+    const height = image.naturalHeight * scale;
+    const x = (viewportWidth - width) / 2;
+    const y = (viewportHeight - height) * .55;
+    surface.style.width = width + 'px';
+    surface.style.height = height + 'px';
+    surface.style.transform = `translate(${x}px, ${y}px)`;
+    controller.detail({ x, y, width, height, viewportWidth, viewportHeight });
+  };
+  image.addEventListener('load', positionMap);
+  const observer = new ResizeObserver(positionMap);
+  observer.observe(viewport);
+  homeMap = { destroy() { observer.disconnect(); controller.destroy(); } };
+}
+
 function home() {
   document.querySelector('#room-settings-dialog')?.close();
   clearRound();
+  homeMap?.destroy();
+  homeMap = null;
+  app.classList.add('home-page');
   app.innerHTML = `
-    <section class="landing panel">
-      <div class="landing-map"><img id="home-map" ${mapSource ? 'src="' + safe(mapSource) + '"' : 'hidden'} alt="Karte des AstroGeo-Spielgebiets"></div>
+    <section class="landing" aria-labelledby="landing-title">
+      <div class="landing-map" aria-hidden="true"><div class="round-map-surface"><img id="home-map" alt=""><div class="map-tiles"></div></div></div>
       <div class="landing-content">
-        <div class="eyebrow">${svg('crosshair')} GTA RP · GEO CHALLENGE</div>
-        <h1>Wo bist du in <em>Los Santos?</em></h1>
-        <p>Erkenne den Ort, setze deinen Pin und zeig deiner Crew, wer die Karte am besten kennt.</p>
-        <button class="primary landing-action" id="open-create">${svg('plus')} Lobby erstellen ${svg('arrow')}</button>
-        <form id="open-join" class="join landing-join">
-          <input id="code" aria-label="Raumcode" maxlength="4" minlength="4" pattern="[A-Za-z0-9]{4}" placeholder="Raumcode" required>
-          <button class="secondary" type="submit">Beitreten ${svg('arrow')}</button>
-        </form>
-        <p class="error" id="error" role="status"></p>
+        <div class="landing-intro">
+          <div class="eyebrow">${svg('crosshair')} GTA RP · GEO CHALLENGE</div>
+          <h1 id="landing-title">Wo bist du in <em>Los Santos?</em></h1>
+          <p>Erkenne den Ort, setze deinen Pin und zeig deiner Crew, wer die Karte am besten kennt.</p>
+        </div>
+        <section class="landing-lobby panel" aria-labelledby="landing-lobby-title">
+          <div class="landing-lobby-title"><div class="square">${svg('users')}</div><h2 id="landing-lobby-title">Multiplayer</h2></div>
+          <button class="primary landing-action wide" id="open-create">${svg('plus')} Lobby erstellen ${svg('arrow')}</button>
+          <div class="divider"></div>
+          <form id="open-join">
+            <label for="code">Raumcode</label>
+            <div class="join">
+              <input id="code" maxlength="4" minlength="4" pattern="[A-Za-z0-9]{4}" placeholder="ABCD" required>
+              <button class="secondary" type="submit">Beitreten ${svg('arrow')}</button>
+            </div>
+          </form>
+          <p class="error" id="error" role="status"></p>
+        </section>
       </div>
     </section>
     <dialog class="lobby-dialog panel" aria-labelledby="dialog-title">
@@ -126,6 +169,7 @@ function home() {
         <p class="error" id="dialog-error" role="status"></p>
       </form>
     </dialog>`;
+  mountHomeMap();
   const dialog = app.querySelector('dialog');
   const name = dialog.querySelector('#name');
   let joinCode;
@@ -191,6 +235,9 @@ function clearRound() {
 }
 
 function renderRoom() {
+  homeMap?.destroy();
+  homeMap = null;
+  app.classList.remove('home-page');
   if (room.phase !== 'lobby' || !room.host) document.querySelector('#room-settings-dialog')?.close();
   clearRound();
   if (room.phase !== 'lobby') {
@@ -737,12 +784,8 @@ try {
     document.querySelector('#nav-play').setAttribute('aria-current', 'page');
     home();
     api('meta').then(meta => {
-      mapSource = meta.map;
-      const preview = document.querySelector('#home-map');
-      if (preview && mapSource) {
-        preview.src = mapSource;
-        preview.hidden = false;
-      }
+      homeMapSource = meta;
+      mountHomeMap();
     }).catch(() => {});
     await sync();
     const poll = async () => {
