@@ -456,8 +456,21 @@ main { display: flex; flex-direction: column; min-height: 0; padding-block: 10px
 .invite-actions .icon-button { width: 30px; height: 30px; }
 .invite-actions .icon-button svg { width: 15px; height: 15px; }
 .location-total { color: var(--violet); font-variant-numeric: tabular-nums; }
-.in-round:is(.guess-locked, .round-urgent)::after { content: ''; position: fixed; inset: 0; z-index: 6; pointer-events: none; box-shadow: inset 0 0 0 3px #68b7ff, inset 0 0 26px 5px #258cff9c; }
-.in-round.round-urgent::after { box-shadow: inset 0 0 0 3px #ff626c, inset 0 0 29px 5px #ff32449c; animation: urgent-edge 1s ease-in-out infinite alternate; }
+.in-round:is(.guess-locked, .round-urgent)::after {
+  --edge-color: 78 161 255;
+  --edge-fade: clamp(29px, 6vmin, 72px);
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  background:
+    linear-gradient(to right, rgb(var(--edge-color) / .72), rgb(var(--edge-color) / .19) 30%, transparent) left / var(--edge-fade) 100% no-repeat,
+    linear-gradient(to left, rgb(var(--edge-color) / .72), rgb(var(--edge-color) / .19) 30%, transparent) right / var(--edge-fade) 100% no-repeat,
+    linear-gradient(to bottom, rgb(var(--edge-color) / .72), rgb(var(--edge-color) / .19) 30%, transparent) top / 100% var(--edge-fade) no-repeat,
+    linear-gradient(to top, rgb(var(--edge-color) / .72), rgb(var(--edge-color) / .19) 30%, transparent) bottom / 100% var(--edge-fade) no-repeat;
+}
+.in-round.round-urgent::after { --edge-color: 255 73 91; animation: urgent-edge 1s ease-in-out infinite alternate; }
 @keyframes urgent-edge { from { opacity: .46; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
   .in-round.round-urgent::after { animation: none; }
