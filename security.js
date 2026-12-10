@@ -63,13 +63,18 @@ export function limit(req, res, scope, max, windowMs, identity = req.socket.remo
   return () => counters.delete(key);
 }
 
-export function checkMutation(req) {
+export function checkMutation(req, path = '') {
   const type = req.headers['content-type']?.split(';')[0].trim().toLowerCase();
   const origin = req.headers.origin;
   const host = req.headers.host;
   const scheme = secureCookies ? 'https://' : 'http://';
   const expected = publicOrigin || (host && parseOrigin(scheme + host));
-  if (type !== 'application/json' || req.headers['sec-fetch-site'] === 'cross-site' || (origin && origin !== expected)) {
+  // A same-origin room request can be classified as cross-site inside an external iframe.
+  // Never extend this exception to admin requests, opaque origins or foreign origins.
+  const embeddedRoomRequest = path.startsWith('/api/room/') && Boolean(expected) && origin === expected;
+  if (type !== 'application/json' ||
+      (req.headers['sec-fetch-site'] === 'cross-site' && !embeddedRoomRequest) ||
+      (origin && origin !== expected)) {
     throw fail(403, 'Anfrage abgelehnt.');
   }
 }
