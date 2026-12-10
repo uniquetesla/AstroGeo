@@ -4,7 +4,7 @@ import { randomInt } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { createRoundPicker } from './photo-rotation.js';
-import { checkMutation, fail, isAdmin, isToken, limit, login, logout, privateDatabasePath, secureCookies, token } from './security.js';
+import { allowNullGameOrigin, checkMutation, fail, isAdmin, isGameAction, isToken, limit, login, logout, privateDatabasePath, secureCookies, token } from './security.js';
 
 process.umask(0o077);
 const root = new URL('./', import.meta.url);
@@ -408,6 +408,39 @@ const contentPolicy = ancestors => [
   "base-uri 'none'"
 ].join('; ');
 
+const publicGameAssets = new Set([
+  '/api/meta', '/api/stats', '/map-image', '/app.js', '/round-map.js',
+  '/browser-storage.js', '/sound.js', '/map-images.js', '/style.css', '/favicon.svg'
+]);
+const lobbyImagePath = /^\/lobby-image\/([A-Z0-9]{4})\/([0-2])$/;
+const roundImagePath = /^\/round-image\/([A-Z0-9]{4})\/([1-9]\d?)\/(map|photo)$/;
+
+function applyGameCors(req, res, path) {
+  if (!allowNullGameOrigin) return false;
+  const gameAction = isGameAction(path);
+  const protectedImage = lobbyImagePath.test(path) || roundImagePath.test(path);
+  if (!gameAction && !protectedImage && !publicGameAssets.has(path)) return false;
+  res.setHeader('Vary', req.method === 'OPTIONS' ? 'Origin, Access-Control-Request-Method, Access-Control-Request-Headers' : 'Origin');
+  if (req.headers.origin !== 'null') return false;
+  const method = gameAction ? 'POST' : 'GET';
+  if (req.method === 'OPTIONS') {
+    const allowedHeader = gameAction ? 'content-type' : protectedImage ? 'authorization' : null;
+    const requestedHeaders = (req.headers['access-control-request-headers'] || '').split(',').map(value => value.trim().toLowerCase()).filter(Boolean);
+    const requestedMethod = req.headers['access-control-request-method'];
+    if ((requestedMethod !== method && !(method === 'GET' && requestedMethod === 'HEAD')) ||
+        requestedHeaders.some(header => header !== allowedHeader)) throw fail(403, 'Anfrage abgelehnt.');
+    res.setHeader('Access-Control-Allow-Origin', 'null');
+    res.setHeader('Access-Control-Allow-Methods', gameAction ? 'POST' : 'GET, HEAD');
+    if (allowedHeader) res.setHeader('Access-Control-Allow-Headers', allowedHeader);
+    res.writeHead(204).end();
+    return true;
+  }
+  if (req.method === method || (method === 'GET' && req.method === 'HEAD')) {
+    res.setHeader('Access-Control-Allow-Origin', 'null');
+  }
+  return false;
+}
+
 const server = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_000 }, async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
@@ -418,10 +451,12 @@ const server = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_00
   try {
     const url = new URL(req.url, 'http://localhost');
     const path = url.pathname;
+    if (applyGameCors(req, res, path)) return;
     const size = Number(url.searchParams.get('size'));
     const tile = url.searchParams.get('tile');
     if (path.startsWith('/api/')) {
       res.setHeader('Cache-Control', 'no-store');
+      if (req.headers.origin === 'null' && path.startsWith('/api/admin/')) throw fail(403, 'Anfrage abgelehnt.');
       return await api(req, res, path);
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') throw fail(405, 'Methode nicht erlaubt.');
@@ -431,13 +466,14 @@ const server = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_00
     }
     if (path.startsWith('/media/')) {
       res.setHeader('Cache-Control', 'no-store');
+      if (req.headers.origin === 'null') throw fail(403, 'Anfrage abgelehnt.');
       if (!isAdmin(req)) throw fail(404, 'Bild fehlt.');
       limit(req, res, tile === null ? 'admin-media' : 'admin-tiles', tile === null ? 180 : 800, 60_000);
       return sendImage(req, res, path, size, tile);
     }
     if (path.startsWith('/lobby-image/')) {
       res.setHeader('Cache-Control', 'no-store');
-      const route = /^\/lobby-image\/([A-Z0-9]{4})\/([0-2])$/.exec(path);
+      const route = lobbyImagePath.exec(path);
       const room = route && rooms.get(route[1]);
       const session = req.headers.authorization?.match(/^Bearer ([a-f0-9]{48})$/)?.[1];
       if (!member(room, session) || room.phase !== 'lobby') throw fail(404, 'Bild fehlt.');
@@ -446,7 +482,7 @@ const server = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_00
     }
     if (path.startsWith('/round-image/')) {
       res.setHeader('Cache-Control', 'no-store');
-      const route = /^\/round-image\/([A-Z0-9]{4})\/([1-9]\d?)\/(map|photo)$/.exec(path);
+      const route = roundImagePath.exec(path);
       const room = route && rooms.get(route[1]);
       const session = req.headers.authorization?.match(/^Bearer ([a-f0-9]{48})$/)?.[1];
       if (!member(room, session) || !room.rounds || room.round + 1 !== Number(route[2])) throw fail(404, 'Bild fehlt.');

@@ -63,7 +63,7 @@ export function progressiveMap(image, { path, sizes, tileLevels, headers, onErro
     if (levels[index]) url.searchParams.set('size', levels[index]);
     let nextUrl;
     try {
-      const response = await fetch(url, { headers, signal: abort.signal });
+      const response = await fetch(url, { headers, credentials: headers ? 'omit' : 'same-origin', signal: abort.signal });
       if (!response.ok) throw new Error('Die Spielkarte konnte nicht geladen werden.');
       nextUrl = URL.createObjectURL(await response.blob());
       const preview = new Image();
@@ -123,7 +123,7 @@ function tileLayer(parent, path, levels, headers) {
     const url = new URL(path, window.location.origin);
     url.searchParams.set('tile', key);
     try {
-      const response = await fetch(url, { headers, signal: entry.abort.signal });
+      const response = await fetch(url, { headers, credentials: headers ? 'omit' : 'same-origin', signal: entry.abort.signal });
       if (!response.ok) throw new Error('Kachel fehlt.');
       const blob = await response.blob();
       if (entry.abort.signal.aborted) return;

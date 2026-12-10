@@ -56,8 +56,40 @@ Ersetze `https://cfx-nui-mein-tablet` durch die tatsächliche Origin der Tablet-
 
 Mit dem einzelnen Wert `FRAME_ANCESTORS: "*"` darf jede Origin den Spielbereich und die Statistiken einbetten. Auf `/` und `/statistiken` entfallen dann `frame-ancestors` und `X-Frame-Options`. `/setup` und sämtliche übrigen Routen behalten ihre restriktiven Frame-Header. Der Stern muss allein stehen.
 
-Die Freigabe gilt für den öffentlichen Spielbereich und die Statistiken. `/setup` bleibt in Frames gesperrt und wird im eingebetteten Spiel nicht verlinkt. Das Tablet muss Skripte und die ursprüngliche Origin des iframe zulassen, falls es ein `sandbox`-Attribut setzt.
+Die Freigabe gilt für den öffentlichen Spielbereich und die Statistiken. `/setup` bleibt in Frames gesperrt und wird im eingebetteten Spiel nicht verlinkt. Das Tablet muss Skripte zulassen. Einen isolierten iframe ohne `allow-same-origin` unterstützt die nachfolgende AstroGeo-Einstellung.
 
 Übernimm die Änderung mit `docker compose up -d`. Verwende im Tablet als iframe-Adresse beispielsweise `https://astrogeo.jl-bingo.win/`. Wenn Cloudflare eine eigene CSP oder `X-Frame-Options` ergänzt, prüfe die effektiven Antwortheader der öffentlichen Routen. Auch zusätzliche CSP-Header können die Einbettung blockieren.
 
 Wenn das Tablet den Browserspeicher im iframe sperrt, bleiben Spielersitzung und Einstellungen im geöffneten Dokument verfügbar. Nach einem vollständigen Seitenwechsel kann ein erneuter Lobby-Beitritt nötig sein.
+
+
+### Isolierter FiveM-iframe mit `Origin: null`
+
+`ALLOW_NULL_GAME_ORIGIN` ist standardmäßig deaktiviert. Mit `"1"` akzeptiert AstroGeo auch opake Origins für die vorgesehenen JSON-Spielaktionen. Die zugehörigen öffentlichen Ressourcen und geschützten Spielbilder erhalten bei Bedarf gezielte CORS-Header ohne Cookie-Freigabe. Origin `null` weist kein bestimmtes Tablet nach. Lobby- und Host-Aktionen sowie geschützte Bilder prüfen weiterhin Spielersitzungen. Adminrouten, Adminmedien und fremde Origins bleiben von der Ausnahme ausgeschlossen.
+
+1. Merge den PR. Öffne auf dem Pi das Verzeichnis mit der bestehenden Compose-Datei und ermittle bei Bedarf mit `docker compose config --services` den AstroGeo-Dienst.
+2. Ergänze oder aktualisiere im bestehenden AstroGeo-Dienst die folgenden Werte. Behalte das bestehende Datenvolume und deine übrigen Einstellungen wie das Admin-Passwort bei.
+
+   ```yaml
+   environment:
+     NODE_ENV: production
+     PORT: "3000"
+     HOST: "0.0.0.0"
+     DATA_DIR: /data
+     COOKIE_SECURE: "1"
+     PUBLIC_ORIGIN: "https://astrogeo.jl-bingo.win"
+     FRAME_ANCESTORS: "*"
+     ALLOW_NULL_GAME_ORIGIN: "1"
+   ```
+
+3. Führe `update-astrogeo` aus. Übernimm danach die geänderte Container-Umgebung mit `docker compose up -d --force-recreate astrogeo`. Ersetze `astrogeo`, falls dein Compose-Dienst anders heißt.
+4. Prüfe den Preflight über den bestehenden Cloudflare-Tunnel. Die Antwort sollte Status 204 und `Access-Control-Allow-Origin: null` enthalten.
+
+   ```sh
+   curl -i -X OPTIONS https://astrogeo.jl-bingo.win/api/room/create \
+     -H 'Origin: null' \
+     -H 'Access-Control-Request-Method: POST' \
+     -H 'Access-Control-Request-Headers: content-type'
+   ```
+
+5. Öffne AstroGeo über die vorhandene App im Tablet und erstelle eine Lobby. Weitere Updates kannst du wie bisher mit `update-astrogeo` installieren. Die neue Variable bleibt in Compose gespeichert.

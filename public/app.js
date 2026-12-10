@@ -65,9 +65,11 @@ if (embedded) document.querySelector('#nav-admin').remove();
 
 async function api(path, data) {
   const sentAt = Date.now();
-  const response = await fetch('/api/' + path, data === undefined ? {} : {
+  const options = path.startsWith('admin/') ? {} : { credentials: 'omit' };
+  if (data !== undefined) Object.assign(options, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)
   });
+  const response = await fetch('/api/' + path, options);
   const result = await response.json();
   if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status });
   if (typeof result.serverNow === 'number') serverOffset = result.serverNow - (sentAt + Date.now()) / 2;
@@ -307,6 +309,7 @@ function mountLobbyGallery() {
   const next = app.querySelector('#next-lobby-photo');
   async function fetchPhoto(path) {
     const response = await fetch(path, {
+      credentials: 'omit',
       headers: { Authorization: 'Bearer ' + stored.player },
       signal: gallery.controller.signal
     });
@@ -513,7 +516,7 @@ function renderRound() {
       </div>
       ${mapPanel}
       <section class="round-cover" aria-label="Rundenstart" ${roundIsOpen() ? 'hidden' : ''}>
-        <img src="/favicon.svg" width="70" height="70" alt="">
+        <img src="/favicon.svg" crossorigin="anonymous" width="70" height="70" alt="">
         <p>Runde ${room.round} / ${room.total}</p>
         <strong id="countdown" role="status"></strong>
       </section>
@@ -587,6 +590,7 @@ function renderRound() {
 async function loadRoundImage(image, path, images) {
   try {
     const response = await fetch(path, {
+      credentials: 'omit',
       headers: { Authorization: 'Bearer ' + stored.player },
       signal: images.controller.signal
     });
