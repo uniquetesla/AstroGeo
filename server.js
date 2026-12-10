@@ -395,9 +395,18 @@ function configuredFrameAncestors(value = '') {
   return [...new Set(origins)];
 }
 
-const frameAncestors = configuredFrameAncestors(process.env.FRAME_ANCESTORS);
+const frameSetting = process.env.FRAME_ANCESTORS?.trim();
+const allowAllFrames = frameSetting === '*';
+const frameAncestors = allowAllFrames ? [] : configuredFrameAncestors(frameSetting);
 const publicDocuments = new Set(['/', '/statistiken']);
-const contentPolicy = ancestors => "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors " + ancestors + "; form-action 'self'; base-uri 'none'";
+const contentPolicy = ancestors => [
+  "default-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  ...(ancestors ? ['frame-ancestors ' + ancestors] : []),
+  "form-action 'self'",
+  "base-uri 'none'"
+].join('; ');
 
 const server = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_000 }, async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -452,7 +461,7 @@ const server = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_00
     if (!Object.hasOwn(files, path)) throw fail(404, 'Seite nicht gefunden.');
     const [file, type] = files[path];
     const bytes = await readFile(new URL('public/' + file, root));
-    if (frameAncestors.length && publicDocuments.has(path)) {
+    if (publicDocuments.has(path) && (allowAllFrames || frameAncestors.length)) {
       res.removeHeader('X-Frame-Options');
       res.setHeader('Content-Security-Policy', contentPolicy(frameAncestors.join(' ')));
     }
