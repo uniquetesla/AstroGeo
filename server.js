@@ -156,7 +156,7 @@ async function api(req, res, path) {
   const post = req.method === 'POST';
   const get = req.method === 'GET';
   if (!post && !get) throw fail(405, 'Methode nicht erlaubt.');
-  if (post) checkMutation(req);
+  if (post) checkMutation(req, path);
   if (path === '/api/admin/login' && post) {
     const clearAttempts = limit(req, res, 'login', 5, 15 * 60_000);
     const { password } = await input(req, 4096);
