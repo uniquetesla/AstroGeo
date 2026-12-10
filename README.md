@@ -52,7 +52,9 @@ environment:
   FRAME_ANCESTORS: "https://nui-game-internal https://cfx-nui-mein-tablet"
 ```
 
-Ersetze `https://cfx-nui-mein-tablet` durch die tatsächliche Origin der Tablet-Ressource. Trenne mehrere Origins mit Leerzeichen oder Kommas. Verwende Origins mit Schema ohne Pfad, abschließenden Schrägstrich oder Wildcards. Eine ungültige Liste lässt die Einbettung gesperrt. Sind mehrere Frames verschachtelt, muss jede übergeordnete Origin freigegeben sein.
+Ersetze `https://cfx-nui-mein-tablet` durch die tatsächliche Origin der Tablet-Ressource. Trenne mehrere Origins mit Leerzeichen oder Kommas. Verwende Origins mit Schema ohne Pfad, abschließenden Schrägstrich oder Wildcards in der Origin-Liste. Eine ungültige Liste lässt die Einbettung gesperrt. Sind mehrere Frames verschachtelt, muss jede übergeordnete Origin freigegeben sein.
+
+Mit dem einzelnen Wert `FRAME_ANCESTORS: "*"` darf jede Origin den Spielbereich und die Statistiken einbetten. Auf `/` und `/statistiken` entfallen dann `frame-ancestors` und `X-Frame-Options`. `/setup` und sämtliche übrigen Routen behalten ihre restriktiven Frame-Header. Der Stern muss allein stehen.
 
 Die Freigabe gilt für den öffentlichen Spielbereich und die Statistiken. `/setup` bleibt in Frames gesperrt und wird im eingebetteten Spiel nicht verlinkt. Das Tablet muss Skripte und die ursprüngliche Origin des iframe zulassen, falls es ein `sandbox`-Attribut setzt.
 
