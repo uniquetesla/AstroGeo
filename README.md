@@ -42,3 +42,20 @@ Wenn der Reverse Proxy außerhalb des AstroGeo-Containers läuft, setze im Astro
 Die importierte Startseitenkarte ist öffentlich sichtbar. Rundenbilder erhalten nur Mitglieder der jeweiligen Partie. Lösungskoordinaten werden ihnen erst nach der Tipp-Phase übermittelt. Die Bestenliste ist öffentlich und zeigt Spielernamen, Spielmodi und Punkte. Standortverwaltung und das Zurücksetzen der Statistiken bleiben angemeldeten Admins vorbehalten. Unter `/setup` löscht **Statistiken zurücksetzen** nach Bestätigung die gespeicherten Ergebnisse. Laufende Partien können danach neue Ergebnisse speichern.
 
 Die SQLite-Datei unter `data/astrogeo.sqlite` speichert Uploads, Standorte und abgeschlossene Partien. Bestehende Uploads bleiben beim Update in der Datenbank. Wenn du bereits eine Karte importiert hast, verwende beim Deployment dasselbe Datenvolume. `DATA_DIR` muss dem Dienstbenutzer gehören und Modus `0700` haben. SQLite-Dateien sind mit Modus `0600` geschützt. Schütze Sicherungen und das Volume ebenfalls auf Host-Ebene. SQLite selbst speichert unverschlüsselt. Aktive Lobbys und Admin-Sitzungen enden bei einem Serverneustart.
+
+### FiveM-Tablet
+
+Standardmäßig ist die Einbettung per iframe gesperrt. Setze im AstroGeo-Dienst deiner Docker-Compose-Konfiguration die exakten Origins des Tablets, zum Beispiel:
+
+```yaml
+environment:
+  FRAME_ANCESTORS: "https://nui-game-internal https://cfx-nui-mein-tablet"
+```
+
+Ersetze `https://cfx-nui-mein-tablet` durch die tatsächliche Origin der Tablet-Ressource. Trenne mehrere Origins mit Leerzeichen oder Kommas. Verwende Origins mit Schema ohne Pfad, abschließenden Schrägstrich oder Wildcards. Eine ungültige Liste lässt die Einbettung gesperrt. Sind mehrere Frames verschachtelt, muss jede übergeordnete Origin freigegeben sein.
+
+Die Freigabe gilt für den öffentlichen Spielbereich und die Statistiken. `/setup` bleibt in Frames gesperrt und wird im eingebetteten Spiel nicht verlinkt. Das Tablet muss Skripte und die ursprüngliche Origin des iframe zulassen, falls es ein `sandbox`-Attribut setzt.
+
+Übernimm die Änderung mit `docker compose up -d`. Verwende im Tablet als iframe-Adresse beispielsweise `https://astrogeo.jl-bingo.win/`. Wenn Cloudflare eine eigene CSP oder `X-Frame-Options` ergänzt, prüfe die effektiven Antwortheader der öffentlichen Routen. Auch zusätzliche CSP-Header können die Einbettung blockieren.
+
+Wenn das Tablet den Browserspeicher im iframe sperrt, bleiben Spielersitzung und Einstellungen im geöffneten Dokument verfügbar. Nach einem vollständigen Seitenwechsel kann ein erneuter Lobby-Beitritt nötig sein.

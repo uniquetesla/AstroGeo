@@ -1,3 +1,4 @@
+import { preferences } from './browser-storage.js';
 const cues = {
   start: [[392, 0, .13], [523, .11, .13], [659, .23, .22]],
   pin: [[620, 0, .085]],
@@ -7,7 +8,7 @@ const cues = {
   victory: [[523, 0, .14], [659, .13, .14], [784, .26, .14], [1047, .39, .38], [659, .39, .38]]
 };
 let audio;
-let enabled = localStorage.getItem('astroSound') !== 'off';
+let enabled = preferences.getItem('astroSound') !== 'off';
 
 export function unlockSound() {
   if (!enabled || !window.AudioContext) return;
@@ -34,7 +35,7 @@ export function playSound(name) {
 export function soundEnabled() { return enabled; }
 export function toggleSound() {
   enabled = !enabled;
-  localStorage.setItem('astroSound', enabled ? 'on' : 'off');
+  preferences.setItem('astroSound', enabled ? 'on' : 'off');
   if (enabled) {
     unlockSound();
     if (audio) audio.resume().then(() => playSound('pin')).catch(() => {});

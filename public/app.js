@@ -1,3 +1,4 @@
+import { preferences, roomSession } from './browser-storage.js';
 import { buildTilePyramid, progressiveMap } from './map-images.js';
 import { mountRoundMap } from './round-map.js';
 import { playSound, soundEnabled, toggleSound, unlockSound } from './sound.js';
@@ -57,8 +58,10 @@ soundButton.onclick = () => { toggleSound(); updateSoundButton(); };
 document.addEventListener('pointerdown', unlockSound);
 document.addEventListener('keydown', unlockSound);
 updateSoundButton();
-try { stored = JSON.parse(sessionStorage.getItem('astroRoom')); } catch {}
+try { stored = JSON.parse(roomSession.getItem('astroRoom')); } catch {}
 const locationPath = window.location.pathname;
+const embedded = window.self !== window.top;
+if (embedded) document.querySelector('#nav-admin').remove();
 
 async function api(path, data) {
   const sentAt = Date.now();
@@ -164,7 +167,7 @@ function home() {
       <form class="lobby-panel" id="lobby-settings">
         <div class="dialog-head"><h2 id="dialog-title">Lobby erstellen</h2><button class="icon-button" id="close-settings" type="button" aria-label="Schließen">${svg('close')}</button></div>
         <label for="name">Spielername</label>
-        <input id="name" maxlength="24" autocomplete="nickname" placeholder="Dein Name im Spiel" value="${safe(localStorage.getItem('astroName') || '')}">
+        <input id="name" maxlength="24" autocomplete="nickname" placeholder="Dein Name im Spiel" value="${safe(preferences.getItem('astroName') || '')}">
         <div id="mode-settings">
           <div class="field-label">Spielmodus</div>
           <div class="mode-list">${Object.entries(modes).map(([id, mode]) => `<button class="mode ${selected === id ? 'selected' : ''}" type="button" data-mode="${id}" aria-pressed="${selected === id}"><span class="mode-icon">${svg(mode[2])}</span><span><strong>${id === 'free4all' ? mode[0] : id}</strong><small>${id === 'free4all' ? 'Jeder gegen jeden' : mode[0]}</small></span><span class="capacity">${mode[1]}</span></button>`).join('')}</div>
@@ -191,7 +194,7 @@ function home() {
     open(app.querySelector('#code').value.toUpperCase());
   };
   dialog.querySelector('#close-settings').onclick = () => dialog.close();
-  name.oninput = () => localStorage.setItem('astroName', name.value);
+  name.oninput = () => preferences.setItem('astroName', name.value);
   dialog.querySelectorAll('[data-mode]').forEach(btn => btn.onclick = () => {
     selected = btn.dataset.mode;
     dialog.querySelectorAll('[data-mode]').forEach(item => {
@@ -210,7 +213,7 @@ async function enter(action, data) {
   try {
     const next = await api('room/' + action, data);
     stored = { code: next.code, player: next.session };
-    sessionStorage.setItem('astroRoom', JSON.stringify(stored));
+    roomSession.setItem('astroRoom', JSON.stringify(stored));
     generation++;
     guess = null;
     room = next;
@@ -664,7 +667,7 @@ async function roomAction(action, data = {}, errorTarget = '#error') {
   try {
     const next = await api('room/' + action, { ...stored, ...data });
     if (action === 'leave') {
-      sessionStorage.removeItem('astroRoom');
+      roomSession.removeItem('astroRoom');
       stored = room = guess = null;
       mapExpanded = false;
       home();
@@ -692,7 +695,7 @@ async function sync() {
     if ([403, 404].includes(error.status)) {
       stored = room = guess = null;
       mapExpanded = false;
-      sessionStorage.removeItem('astroRoom');
+      roomSession.removeItem('astroRoom');
       home();
     }
     errorAt('#error', error);
@@ -928,7 +931,10 @@ async function stats() {
 }
 
 try {
-  if (locationPath === '/setup') await admin();
+  if (locationPath === '/setup') {
+    if (embedded) app.textContent = 'Der Adminbereich ist nur in einem eigenen Browserfenster verfügbar.';
+    else await admin();
+  }
   else if (locationPath === '/statistiken') {
     document.querySelector('#nav-stats').classList.add('active');
     document.querySelector('#nav-stats').setAttribute('aria-current', 'page');

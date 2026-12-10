@@ -371,7 +371,7 @@ async function api(req, res, path) {
   return send(res, 200, state(room, player));
 }
 
-const files = { '/': ['index.html', 'text/html'], '/setup': ['index.html', 'text/html'], '/statistiken': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/round-map.js': ['round-map.js', 'text/javascript'], '/sound.js': ['sound.js', 'text/javascript'], '/map-images.js': ['map-images.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'] };
+const files = { '/': ['index.html', 'text/html'], '/setup': ['index.html', 'text/html'], '/statistiken': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/round-map.js': ['round-map.js', 'text/javascript'], '/browser-storage.js': ['browser-storage.js', 'text/javascript'], '/sound.js': ['sound.js', 'text/javascript'], '/map-images.js': ['map-images.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'] };
 function sendImage(req, res, url, size, tile) {
   const match = /^\/media\/([a-f0-9]{48})$/.exec(url || '');
   const coordinates = tile && /^(1024|2048|4096|8192),(\d{1,2}),(\d{1,2})$/.exec(tile);
@@ -385,13 +385,27 @@ function sendImage(req, res, url, size, tile) {
   res.end(req.method === 'HEAD' ? undefined : image.bytes);
 }
 
+function configuredFrameAncestors(value = '') {
+  const origins = value.split(/[\s,]+/).filter(Boolean);
+  if (!origins.every(origin => /^https?:\/\/(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::\d+)?$/.test(origin) &&
+      URL.parse(origin)?.origin === origin)) {
+    console.warn('FRAME_ANCESTORS enthält keine gültige Liste exakter HTTP(S)-Origins. Einbettung bleibt gesperrt.');
+    return [];
+  }
+  return [...new Set(origins)];
+}
+
+const frameAncestors = configuredFrameAncestors(process.env.FRAME_ANCESTORS);
+const publicDocuments = new Set(['/', '/statistiken']);
+const contentPolicy = ancestors => "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors " + ancestors + "; form-action 'self'; base-uri 'none'";
+
 const server = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_000 }, async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   if (secureCookies) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
+  res.setHeader('Content-Security-Policy', contentPolicy("'none'"));
   try {
     const url = new URL(req.url, 'http://localhost');
     const path = url.pathname;
@@ -438,6 +452,10 @@ const server = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_00
     if (!Object.hasOwn(files, path)) throw fail(404, 'Seite nicht gefunden.');
     const [file, type] = files[path];
     const bytes = await readFile(new URL('public/' + file, root));
+    if (frameAncestors.length && publicDocuments.has(path)) {
+      res.removeHeader('X-Frame-Options');
+      res.setHeader('Content-Security-Policy', contentPolicy(frameAncestors.join(' ')));
+    }
     res.writeHead(200, { 'Content-Type': type + (type.startsWith('text/') ? '; charset=utf-8' : '') });
     res.end(req.method === 'HEAD' ? undefined : bytes);
   } catch (error) {
